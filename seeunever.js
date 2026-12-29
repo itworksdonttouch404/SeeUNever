@@ -13,6 +13,7 @@ fab.innerHTML = ICON.plus;
 const nav = document.getElementById('nav');
 const TYPES = ['Flight', 'Hotel', 'Transport', 'Activity', 'Restaurant', 'Other'];
 const ONBOARD_KEY = 'seeunever.onboarded';
+const TILE_TONES = ['t-sky', 't-sage', 't-peach', 't-lilac'];
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,6 +22,9 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const money = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const cents = (c) => (c / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// Screen-level choices kept between renders (not saved).
+const ui = { planFilter: 'All', tripQuery: '', searchQuery: '', searchKind: 'All' };
 
 // ---------- State ----------
 let state = { version: 3, activeTripId: null, trips: [] };
@@ -46,6 +50,7 @@ function persist() {
 }
 
 const cur = () => state.trips.find((t) => t.id === state.activeTripId) || state.trips[0] || null;
+const findItem = (trip, id) => trip?.items.find((x) => x.id === id);
 
 function setCurrent(id) {
   state.activeTripId = id;
@@ -77,13 +82,15 @@ function dayTitle(trip, iso) {
   return n >= 1 && iso <= trip.endDate ? `Day ${n} · ${weekday}` : weekday;
 }
 
+const toneFor = (id = '') => TILE_TONES[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % TILE_TONES.length];
+
 // ---------- Small UI helpers ----------
 function toast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { t.hidden = true; }, 4000);
+  toast._t = setTimeout(() => { t.hidden = true; }, 3500);
 }
 
 function openSheet(html) {
@@ -98,8 +105,17 @@ function emptyState(icon, title, body, action = '') {
   return `<div class="empty"><div class="empty-art">${icon}</div><h2>${title}</h2><p>${body}</p>${action}</div>`;
 }
 
+// Header for sub-screens: back arrow, centred title, optional action on the right.
+function topbar(title, back = '#home', right = '') {
+  return `<header class="topbar">
+    <a class="round-btn" href="${back}" aria-label="Back">${ICON.back}</a>
+    <span class="title">${esc(title)}</span>
+    ${right || '<span style="width:44px" aria-hidden="true"></span>'}
+  </header>`;
+}
+
 function renderNoTrip() {
-  view.innerHTML = `<h1 class="large-title">No trip yet</h1>` + emptyState(ICON.plane, 'Where are we disappearing to?',
+  view.innerHTML = `<h1 class="large-title">Trips</h1>` + emptyState(ICON.plane, 'No trip yet',
     'Plan a trip first, then everything else has a home.',
     `<a class="cta wide" href="#new">${btnIcon('plus')} Plan your escape</a>`);
 }
@@ -125,11 +141,7 @@ const ITEM_STATUS = {
 const NEXT_STATUS = { planned: 'done', done: 'skipped', skipped: 'planned' };
 
 // ---------- Cover photos (optional, stored on the device) ----------
-function coverBlock(trip) {
-  return trip.coverId ? `<div class="cover" data-cover="${trip.coverId}" role="img" aria-label="Cover photo for ${esc(trip.name)}"></div>` : '';
-}
-
-// Fills every cover element on the current view from the file store.
+// Fills every element with data-cover from the file store.
 async function hydrateCovers() {
   const els = view.querySelectorAll('[data-cover]');
   for (const el of els) {
@@ -144,8 +156,8 @@ const thumb = (type) => `<span class="thumb ${TYPE_CLASS[type] || 'other'}">${ty
 function renderHome() {
   const trip = cur();
   if (!trip) {
-    view.innerHTML = emptyState(ICON.plane, 'Where are we <em class="c-coral">disappearing</em> to?',
-      'Nothing planned yet.', `<a class="cta" href="#new">${btnIcon('plus')} Plan your escape</a>`);
+    view.innerHTML = `<div class="hero-card" style="margin-top:14px"><div class="hero-text"><h1>Where are we disappearing to?</h1><p>Plan your first escape.</p></div></div>
+      <a class="cta wide" href="#new" style="margin-top:14px">${btnIcon('plus')} Plan your escape</a>`;
     return;
   }
   const today = todayIso();
@@ -164,13 +176,17 @@ function renderHome() {
       ${trip.completedAt ? `<button class="ghost" data-act="reopen">Reopen this trip</button>` : ''}
     </section>`;
   } else if (!trip.completedAt) {
-    bottom = `<button class="ghost wide" data-act="mark-complete">Mark as completed</button>`;
+    bottom = `<button class="ghost wide" style="margin-top:14px" data-act="mark-complete">Mark as completed</button>`;
   }
 
   view.innerHTML = `
-    ${coverBlock(trip)}
-    <h1 class="large-title">${esc(trip.name)}</h1>
-    <p class="countdown">${esc(countdownText(trip, today))}</p>
+    <header class="topbar"><a class="round-btn" href="#trips" aria-label="All trips">${ICON.trips}</a>
+      <span class="title">${esc(trip.name)}</span>
+      <a class="round-btn" href="#search" aria-label="Search">${ICON.search}</a></header>
+
+    <div class="hero-card" ${trip.coverId ? `data-cover="${trip.coverId}"` : ''}>
+      <div class="hero-text"><h1>${esc(trip.name)}</h1><p>${esc(countdownText(trip, today))}</p></div>
+    </div>
 
     <div class="stats">
       <div class="stat"><b>${days}</b><span>Days</span></div>
@@ -192,10 +208,10 @@ function renderHome() {
 
     <section class="block">
       <div class="section-head"><h2>Next up</h2></div>
-      ${next ? `<a class="card next-card" href="#plan">
+      ${next ? `<a class="group li" href="#item/${next.id}">
         ${thumb(next.type)}
-        <div class="grow"><b>${esc(next.title)}</b>
-        <p class="muted">${esc(next.date || 'No date')}${next.time ? ' · ' + esc(next.time) : ''}</p></div>
+        <span class="grow"><b>${esc(next.title)}</b>
+        <span class="muted">${esc(next.date || 'No date')}${next.time ? ' · ' + esc(next.time) : ''}</span></span>
         <span class="ic">${ICON.arrow}</span></a>`
         : `<p class="muted">Nothing next. Enjoy the quiet.</p>`}
     </section>
@@ -211,8 +227,12 @@ function renderHome() {
 // ---------- Trips ----------
 function renderTrips() {
   const today = todayIso();
-  const live = state.trips.filter((t) => tripStatus(t, today) !== 'completed');
-  const past = state.trips.filter((t) => tripStatus(t, today) === 'completed');
+  const q = ui.tripQuery.trim().toLowerCase();
+  const matches = (t) => !q || t.name.toLowerCase().includes(q);
+  const live = state.trips.filter((t) => tripStatus(t, today) !== 'completed' && matches(t));
+  const past = state.trips.filter((t) => tripStatus(t, today) === 'completed' && matches(t));
+  const tile = (t, i) => `<button class="tile ${t.coverId ? '' : toneFor(t.id)}" data-act="open-trip" data-id="${t.id}"
+      ${t.coverId ? `data-cover="${t.coverId}"` : ''} aria-label="Open ${esc(t.name)}"><b>${esc(t.name)}</b></button>`;
   const row = (t) => `<button class="li trip-row" data-act="open-trip" data-id="${t.id}">
       ${t.coverId ? `<span class="thumb cover-thumb" data-cover="${t.coverId}"></span>` : `<span class="thumb other">${typeIcon('Other')}</span>`}
       <span class="grow"><b>${esc(t.name)}</b>
@@ -221,16 +241,17 @@ function renderTrips() {
       ${statusPill(tripStatus(t, today))}
     </button>`;
   view.innerHTML = `<h1 class="large-title">My trips</h1>
+    <label class="search">${ICON.search}<input id="trip-search" type="search" placeholder="Search trips" value="${esc(ui.tripQuery)}" aria-label="Search trips"></label>
     <a class="cta wide" href="#new">${btnIcon('plus')} Plan your escape</a>
-    <section class="block"><div class="section-head"><h2>Upcoming</h2></div>
-      ${live.length ? `<div class="group">${live.map(row).join('')}</div>` : `<p class="muted">No upcoming escapes. Time to plan one.</p>`}
-    </section>
-    ${past.length ? `<section class="block"><div class="section-head"><h2>Past escapes</h2></div><div class="group">${past.map(row).join('')}</div></section>` : ''}`;
+    ${live.length ? `<section class="block"><div class="section-head"><h2>Upcoming disappearances</h2></div>
+      <div class="tiles">${live.map(tile).join('')}</div></section>` : ''}
+    ${past.length ? `<section class="block"><div class="section-head"><h2>Past escapes</h2></div><div class="group">${past.map(row).join('')}</div></section>` : ''}
+    ${!live.length && !past.length ? `<p class="muted" style="margin-top:18px">No trips match that search.</p>` : ''}`;
 }
 
 function renderNew() {
-  view.innerHTML = `<h1 class="large-title">Plan your escape</h1>
-    <p class="muted">Name it, pick the dates, and we'll handle the rest.</p>
+  view.innerHTML = topbar('New trip', '#trips') + `<h1 class="large-title">Plan your escape</h1>
+    <p class="lede">Name it, pick the dates, and we'll handle the rest.</p>
     <form id="trip-form" class="form">
       <label class="field">Trip name<input name="name" required placeholder="Manchester, UK"></label>
       <label class="field">Leaving<input name="startDate" type="date" required></label>
@@ -241,41 +262,99 @@ function renderNew() {
     </form>`;
 }
 
-// ---------- Plan (itinerary, bookings and walking) ----------
-function renderPlan() {
+// ---------- Plan: itinerary (list) and walking ----------
+function renderPlan(mode = 'list') {
   const trip = cur();
   if (!trip) return renderNoTrip();
-  const byDay = groupBy(sortedItems(trip), 'date');
-  const days = Object.keys(byDay);
+  const all = sortedItems(trip);
   const doneCount = trip.items.filter((i) => i.status === 'done').length;
-  view.innerHTML = `<h1 class="large-title">Plan</h1>
-    <p class="muted">${esc(trip.name)} · ${doneCount} of ${trip.items.length} done · walk limit ${trip.walkLimitMeters} m</p>` +
-    (days.length ? days.map((d) => {
+  const dayKeys = Object.keys(groupBy(all, 'date'));
+  const header = `<h1 class="large-title">Plan</h1>
+    <p class="lede">${esc(trip.name)} · ${doneCount} of ${trip.items.length} done</p>
+    <div class="seg" role="tablist">
+      <a href="#plan" class="${mode === 'list' ? 'on' : ''}" role="tab">Itinerary</a>
+      <a href="#plan/walk" class="${mode === 'walk' ? 'on' : ''}" role="tab">Walking</a>
+    </div>`;
+
+  if (mode === 'walk') {
+    const byDay = groupBy(all, 'date');
+    view.innerHTML = header + (dayKeys.length ? dayKeys.map((d) => {
       const items = byDay[d];
       const plan = dayWalkPlan(items, trip.walkLimitMeters);
-      return `<section class="block">
-        <div class="section-head"><h2>${esc(dayTitle(trip, d))}</h2>
-          <span class="muted">${Math.round(plan.totalMeters)} m · ${Math.round(walkMinutes(plan.totalMeters))} min walking</span></div>
-        <div class="group">` + items.map((it, i) => {
+      return `<section class="block"><div class="section-head"><h2>${esc(dayTitle(trip, d))}</h2>
+        <span class="muted">${Math.round(plan.totalMeters)} m · ${Math.round(walkMinutes(plan.totalMeters))} min</span></div>
+        <div class="group">${items.map((it, i) => {
+          const walk = it.walkToNextMeters || 0;
+          const flag = plan.overLimit.includes(i) ? '<span class="pill orange">Too far, take a taxi</span>'
+            : plan.restAfter.includes(i) ? '<span class="pill sky">Rest stop suggested</span>' : '';
+          return `<a class="li" href="#item/${it.id}">
+            <span class="li-time">${esc(it.time || '—')}</span>
+            <span class="grow"><b>${esc(it.title)}</b>
+            <span class="muted">${walk ? `Walk ${Math.round(walkMinutes(walk))} min (${walk} m) to next stop` : 'No walk noted'}</span>
+            ${flag ? `<span>${flag}</span>` : ''}</span></a>`;
+        }).join('')}</div></section>`;
+    }).join('') : emptyState(ICON.steps, 'No walks yet', 'Add a booking and how far it is to the next stop.'));
+    return;
+  }
+
+  const filter = ui.planFilter;
+  const shown = filter === 'All' ? all : all.filter((it) => it.type === filter);
+  const byDay = groupBy(shown, 'date');
+  const days = Object.keys(byDay);
+  view.innerHTML = header +
+    `<div class="chips" role="group" aria-label="Filter by type">
+      ${['All', ...TYPES].map((t) => `<button class="chip ${filter === t ? 'on' : ''}" data-act="plan-filter" data-id="${t}">${t}</button>`).join('')}
+    </div>` +
+    (dayKeys.length ? `<div class="chips" aria-label="Days">${dayKeys.map((d, i) =>
+      `<button class="chip" data-act="jump-day" data-id="day-${i}">${esc(d === 'No date' ? 'No date' : 'Day ' + (daysUntil(trip.startDate, d) + 1))}</button>`).join('')}</div>` : '') +
+    (days.length ? days.map((d, di) => `<section class="block" id="day-${dayKeys.indexOf(d)}">
+        <div class="section-head"><h2>${esc(dayTitle(trip, d))}</h2></div>
+        <div class="group">` + byDay[d].map((it) => {
           const st = ITEM_STATUS[it.status] || ITEM_STATUS.planned;
           const sub = [it.place].filter(Boolean).map(esc).join(' · ');
-          const walk = it.walkToNextMeters || 0;
-          const note = i < items.length - 1 && walk > 0 ? `<p class="walk-note">
-              Walk ${Math.round(walkMinutes(walk))} min (${walk} m) to the next stop
-              ${plan.overLimit.includes(i) ? '<span class="pill orange">Too far, take a taxi</span>' : ''}
-              ${plan.restAfter.includes(i) ? '<span class="pill sky">Rest stop suggested</span>' : ''}</p>` : '';
           return `<div class="li-wrap ${it.status}">
             <div class="li">
               <button class="status-btn ${it.status}" data-act="cycle-status" data-id="${it.id}" aria-label="${st.label}. Tap to change">${st.icon}</button>
-              <button class="li-main" data-act="edit-item" data-id="${it.id}">
+              <a class="li-main" href="#item/${it.id}">
                 <span class="li-time">${esc(it.time || '—')}</span>
                 <span class="grow"><b>${esc(it.title)}</b>${sub ? `<span class="muted">${sub}</span>` : ''}</span>
                 ${thumb(it.type)}
-              </button>
-            </div>${note}</div>`;
-        }).join('') + `</div></section>`;
-    }).join('')
-    : emptyState(ICON.calendar, 'Nothing on the plan yet', 'Add a flight, a hotel or an activity. Tap + to start.'));
+              </a>
+            </div></div>`;
+        }).join('') + `</div></section>`).join('')
+      : emptyState(ICON.calendar, filter === 'All' ? 'Nothing on the plan yet' : `No ${filter.toLowerCase()} bookings`,
+        filter === 'All' ? 'Add a flight, a hotel or an activity. Tap + to start.' : 'Try another filter.'));
+}
+
+// ---------- Booking detail (full screen) ----------
+function renderItem(id) {
+  const trip = cur();
+  const it = findItem(trip, id);
+  if (!it) { location.hash = '#plan'; return; }
+  const st = ITEM_STATUS[it.status] || ITEM_STATUS.planned;
+  const next = NEXT_STATUS[it.status || 'planned'];
+  const rows = [
+    ['Date', it.date || '—'], ['Time', it.time || '—'], ['Place', it.place || '—'],
+    ['Confirmation', it.confirmation || '—'], ['Cost', it.cost ? money(it.cost) : '—'],
+    ['Walk to next stop', it.walkToNextMeters ? `${it.walkToNextMeters} m` : '—'],
+  ];
+  view.innerHTML = topbar('Booking', '#plan',
+    `<button class="round-btn" data-act="edit-item" data-id="${it.id}" aria-label="Edit">${ICON.edit}</button>`) +
+    `<div class="thumb detail-hero ${TYPE_CLASS[it.type] || 'other'}">${typeIcon(it.type)}</div>
+    <h1 class="detail-title">${esc(it.title)}</h1>
+    <div class="chips-inline">
+      <span class="pill ${TYPE_CLASS[it.type] === 'sky' ? 'sky' : TYPE_CLASS[it.type] === 'orange' ? 'orange' : ''}">${esc(it.type || 'Other')}</span>
+      <span class="pill">${st.label}</span>
+      ${it.fileId ? `<button class="pill" data-act="open-file" data-id="${it.id}">Open attached file</button>` : ''}
+    </div>
+    <section class="group">${rows.map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`).join('')}
+      ${it.notes ? `<div class="kv"><span>Notes</span><span>${esc(it.notes)}</span></div>` : ''}
+    </section>
+    ${it.place ? `<a class="ghost wide" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(it.place)}" target="_blank" rel="noopener">${btnIcon('external')} Open in Maps</a>` : ''}
+    <div class="bottom-bar"><div class="row">
+      <button class="cta" data-act="cycle-status" data-id="${it.id}">${next === 'done' ? 'Mark as done' : next === 'skipped' ? 'Mark as skipped' : 'Mark as planned'}</button>
+      <button class="ghost danger" data-act="del-item" data-id="${it.id}">Delete</button>
+    </div></div>`;
 }
 
 // ---------- Money ----------
@@ -289,23 +368,25 @@ function renderMoney() {
   const verdict = left === null ? 'Set a budget to see how much you can still spend.'
     : left >= 0 ? `${money(left)} left to spend.` : `Over by ${money(-left)}.`;
   const cats = spendByCategory(trip.items, trip.expenses);
+  const max = cats[0]?.total || 1;
   const byDate = groupBy([...trip.expenses].sort((a, b) => (b.date || '').localeCompare(a.date || '')), 'date');
-  const bal = splitBalances(trip.expenses, people(trip));
-  const plan = settle(bal);
+  const plan = settle(splitBalances(trip.expenses, people(trip)));
 
   view.innerHTML = `<h1 class="large-title">Money</h1>
-    <section class="block">
-      <div class="stats single"><div class="stat big"><b>${money(spent)}</b><span>Spent so far</span></div></div>
-      <form id="budget-form" class="form">
+    <section class="card">
+      <div class="section-head" style="margin:0 0 6px"><h2>Spent so far</h2>${budget !== null ? `<span class="muted">of ${money(budget)}</span>` : ''}</div>
+      <p style="font-size:2.2rem;font-weight:700;margin:0 0 8px;font-variant-numeric:tabular-nums">${money(spent)}</p>
+      ${budget ? `<div class="bar ${left < 0 ? 'over' : ''}"><span style="width:${pct}%"></span></div>` : ''}
+      <p class="muted">${verdict}</p>
+      <form id="budget-form" class="form" style="margin-top:6px">
         <label class="field">Budget for this trip<input name="budget" type="number" min="0" step="1" value="${budget ?? ''}" placeholder="e.g. 3000"></label>
         <button type="submit" class="ghost wide">Save budget</button>
       </form>
-      ${budget ? `<div class="bar ${left < 0 ? 'over' : ''}"><span style="width:${pct}%"></span></div>` : ''}
-      <p class="muted">${verdict}</p>
     </section>
 
     ${cats.length ? `<section class="block"><div class="section-head"><h2>Where it went</h2></div>
-      <div class="group">${cats.map((c) => `<div class="li"><span class="grow">${esc(c.label)}</span><b>${money(c.total)}</b></div>`).join('')}</div>
+      <div class="group">${cats.map((c) => `<div class="li"><span class="grow"><span>${esc(c.label)}</span>
+        <span class="bar" style="margin:6px 0 0;height:6px"><span style="width:${Math.round((c.total / max) * 100)}%;background:var(--sky)"></span></span></span><b>${money(c.total)}</b></div>`).join('')}</div>
     </section>` : ''}
 
     <section class="block"><div class="section-head"><h2>Who owes whom</h2></div>
@@ -323,33 +404,87 @@ function renderMoney() {
     </section>`;
 }
 
-// ---------- More: accomplices, packing, control room ----------
+// ---------- Search ----------
+function renderSearch() {
+  const trip = cur();
+  const q = ui.searchQuery.trim().toLowerCase();
+  const kinds = ['All', 'Bookings', 'Expenses', 'People', 'Packing'];
+  const hit = (...fields) => !q || fields.some((f) => String(f || '').toLowerCase().includes(q));
+  const parts = [];
+  if (trip && (ui.searchKind === 'All' || ui.searchKind === 'Bookings')) {
+    sortedItems(trip).filter((it) => hit(it.title, it.place, it.confirmation, it.type)).forEach((it) =>
+      parts.push(`<a class="li" href="#item/${it.id}">${thumb(it.type)}<span class="grow"><b>${esc(it.title)}</b>
+        <span class="muted">${esc(it.date || 'No date')}${it.place ? ' · ' + esc(it.place) : ''}</span></span></a>`));
+  }
+  if (trip && (ui.searchKind === 'All' || ui.searchKind === 'Expenses')) {
+    trip.expenses.filter((e) => hit(e.title, e.category)).forEach((e) =>
+      parts.push(`<button class="li" data-act="edit-expense" data-id="${e.id}"><span class="thumb other">${typeIcon('Other')}</span>
+        <span class="grow"><b>${esc(e.title)}</b><span class="muted">${esc(e.category)}</span></span><b>${money(e.amount)}</b></button>`));
+  }
+  if (trip && (ui.searchKind === 'All' || ui.searchKind === 'People')) {
+    trip.travelers.filter((t) => hit(t.name, t.nationality)).forEach((t) =>
+      parts.push(`<a class="li" href="#crew"><span class="thumb mint">${ICON.people}</span><span class="grow"><b>${esc(t.name)}</b>
+        <span class="muted">${esc(t.nationality || 'Traveller')}</span></span></a>`));
+  }
+  if (trip && (ui.searchKind === 'All' || ui.searchKind === 'Packing')) {
+    trip.packing.filter((p) => hit(p.text, p.category)).forEach((p) =>
+      parts.push(`<a class="li" href="#packing"><span class="thumb lilac">${ICON.bag}</span><span class="grow"><b>${esc(p.text)}</b>
+        <span class="muted">${esc(p.category)}${p.done ? ' · packed' : ''}</span></span></a>`));
+  }
+  const trips = state.trips.filter((t) => hit(t.name));
+  view.innerHTML = topbar('Search', '#home') +
+    `<label class="search" style="margin-top:12px">${ICON.search}<input id="global-search" type="search" placeholder="Bookings, expenses, people" value="${esc(ui.searchQuery)}" aria-label="Search" autofocus></label>
+    <div class="chips">${kinds.map((k) => `<button class="chip ${ui.searchKind === k ? 'on' : ''}" data-act="search-kind" data-id="${k}">${k}</button>`).join('')}</div>` +
+    (parts.length ? `<section class="block"><div class="group">${parts.join('')}</div></section>` : '') +
+    (trips.length && (ui.searchKind === 'All') ? `<section class="block"><div class="section-head"><h2>Trips</h2></div>
+      <div class="group">${trips.map((t) => `<button class="li" data-act="open-trip" data-id="${t.id}"><span class="grow"><b>${esc(t.name)}</b><span class="muted">${esc(t.startDate)} to ${esc(t.endDate)}</span></span></button>`).join('')}</div></section>` : '') +
+    (!parts.length && !trips.length ? `<p class="muted" style="margin-top:18px">${q ? 'Nothing matches that.' : 'Start typing to search this trip.'}</p>` : '');
+}
+
+// ---------- Places (open in Maps) ----------
+function renderPlaces() {
+  const trip = cur();
+  if (!trip) return renderNoTrip();
+  const places = sortedItems(trip).filter((it) => it.place);
+  view.innerHTML = topbar('Places', '#more') + `<h1 class="large-title">Places</h1>
+    <p class="lede">Every place from your bookings. Tap one to open it in Maps.</p>` +
+    (places.length ? `<div class="group">${places.map((it) => `<a class="li" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(it.place)}" target="_blank" rel="noopener">
+      <span class="thumb sky">${ICON.pin}</span><span class="grow"><b>${esc(it.place)}</b><span class="muted">${esc(it.title)}${it.date ? ' · ' + esc(it.date) : ''}</span></span>
+      <span class="ic" style="color:var(--muted)">${ICON.external}</span></a>`).join('')}</div>`
+      : emptyState(ICON.pin, 'No places yet', 'Add a place to a booking and it shows up here.'));
+}
+
+// ---------- More ----------
 function renderMore() {
   const trip = cur();
   const packing = trip ? packingProgress(trip.packing) : null;
-  const link = (href, icon, label, sub) => `<a class="li" href="${href}">
-    <span class="ic">${icon}</span><span class="grow"><b>${label}</b><span class="muted">${sub}</span></span>
-    <span class="ic">${ICON.arrow}</span></a>`;
+  const row = (href, icon, label, sub) => `<a class="menu-row" href="${href}"><span class="ic">${icon}</span>
+    <span class="grow"><b>${label}</b><span class="muted">${sub}</span></span><span class="ic">${ICON.arrow}</span></a>`;
   view.innerHTML = `<h1 class="large-title">More</h1>
-    <div class="group">
-      ${link('#trips', ICON.trips, 'My trips', 'Every escape you have planned')}
-      ${link('#crew', ICON.people, 'Accomplices', trip ? `${plural(trip.travelers.length, 'person')}, passports and emergency contacts` : 'Who is coming along')}
-      ${link('#packing', ICON.bag, 'Things you better not forget', packing ? `${packing.done} of ${packing.total} packed` : 'Packing checklist')}
-      ${link('#settings', ICON.gear, 'Control room', 'Trip settings, backups and reset')}
-    </div>`;
+    <section class="block"><div class="section-head"><h2>Trips</h2></div><div class="group">
+      ${row('#trips', ICON.trips, 'My trips', 'Every escape you have planned')}
+      ${row('#places', ICON.pin, 'Places', trip ? `${trip.items.filter((i) => i.place).length} saved` : 'Open places in Maps')}
+    </div></section>
+    <section class="block"><div class="section-head"><h2>This trip</h2></div><div class="group">
+      ${row('#crew', ICON.people, 'Accomplices', trip ? plural(trip.travelers.length, 'person') + ', passports and emergency contacts' : 'Who is coming along')}
+      ${row('#packing', ICON.bag, 'Things you better not forget', packing ? `${packing.done} of ${packing.total} packed` : 'Packing checklist')}
+    </div></section>
+    <section class="block"><div class="section-head"><h2>App</h2></div><div class="group">
+      ${row('#settings', ICON.gear, 'Control room', 'Trip settings, backups and reset')}
+    </div></section>`;
 }
 
 function renderCrew() {
   const trip = cur();
   if (!trip) return renderNoTrip();
-  view.innerHTML = `<h1 class="large-title">Accomplices</h1>
-    <p class="muted">Who's coming along, and who to call if things go sideways.</p>` +
+  view.innerHTML = topbar('Accomplices', '#more') + `<h1 class="large-title">Accomplices</h1>
+    <p class="lede">Who's coming along, and who to call if things go sideways.</p>` +
     (trip.travelers.length ? trip.travelers.map((t) => {
       const [label, cls] = t.passportExpiry
         ? STATUS_LABEL[passportStatus(t.passportExpiry, trip.endDate, todayIso())]
         : ['Passport date missing', 'orange'];
       return `<article class="card">
-        <div class="row"><h3>${esc(t.name)}</h3><span class="pill ${cls}">${label}</span></div>
+        <div class="row"><h3 class="grow">${esc(t.name)}</h3><span class="pill ${cls}">${label}</span></div>
         <p class="muted">${[t.nationality, t.passportNo ? 'Passport ' + t.passportNo : '', t.passportExpiry ? 'expires ' + t.passportExpiry : ''].filter(Boolean).map(esc).join(' · ') || 'No passport details yet'}</p>
         ${t.emergencyName || t.emergencyPhone ? `<p class="muted">Emergency: ${[t.emergencyName, t.emergencyPhone].filter(Boolean).map(esc).join(' · ')}</p>` : '<p class="muted">No emergency contact yet</p>'}
         <div class="row actions"><button data-act="edit-traveler" data-id="${t.id}">Edit</button>
@@ -364,12 +499,12 @@ function renderPacking() {
   if (!trip) return renderNoTrip();
   const { done, total } = packingProgress(trip.packing);
   const groups = groupBy(trip.packing, 'category');
-  view.innerHTML = `<h1 class="large-title">Things you better not forget</h1>
-    <p class="muted">${done} of ${total} packed</p>
+  view.innerHTML = topbar('Packing', '#more') + `<h1 class="large-title">Things you better not forget</h1>
+    <p class="lede">${done} of ${total} packed</p>
     <form id="packing-form" class="form">
       <div class="row inline">
-        <input name="text" required placeholder="Passport, obviously" aria-label="Item">
-        <select name="category" aria-label="Category">${PACK_CATEGORIES.map((c) => `<option>${c}</option>`).join('')}</select>
+        <input name="text" required placeholder="Passport, obviously" aria-label="Item" style="min-height:48px;border:1px solid var(--line);border-radius:14px;padding:0 14px;background:var(--card)">
+        <select name="category" aria-label="Category" style="min-height:48px;width:auto">${PACK_CATEGORIES.map((c) => `<option>${c}</option>`).join('')}</select>
         <button type="submit" class="primary">Add</button>
       </div>
     </form>` +
@@ -385,7 +520,7 @@ function renderPacking() {
 
 function renderSettings() {
   const trip = cur();
-  const tripForm = trip ? `<h2>This trip</h2>
+  const tripForm = trip ? `<h2 style="margin:18px 2px 6px">This trip</h2>
     <form id="settings-form" class="form">
       <label class="field">Trip name<input name="name" required value="${esc(trip.name)}"></label>
       <label class="field">Leaving<input name="startDate" type="date" required value="${esc(trip.startDate)}"></label>
@@ -395,15 +530,15 @@ function renderSettings() {
       ${trip.coverId ? `<label class="check"><input type="checkbox" name="removeCover"> Remove current cover photo</label>` : ''}
       <button type="submit" class="ghost wide">Lock it in</button>
     </form>
-    <button class="ghost wide danger" data-act="delete-trip">Delete this trip</button>` : '';
-  view.innerHTML = `<h1 class="large-title">Control room</h1>
+    <button class="ghost wide danger" style="margin-top:10px" data-act="delete-trip">Delete this trip</button>` : '';
+  view.innerHTML = topbar('Control room', '#more') + `<h1 class="large-title">Control room</h1>
     ${tripForm}
-    <h2>Safety net</h2>
+    <h2 style="margin:22px 2px 6px">Safety net</h2>
     <p class="muted">Your data lives on this phone only. Export a backup so one dropped phone doesn't ruin the trip. Photos and attached files are not in the backup.</p>
     <button class="ghost wide" data-act="export">Export backup</button>
     <label class="field">Import a backup
       <input id="import" type="file" accept="application/json,.json"></label>
-    <h2>Danger zone</h2>
+    <h2 style="margin:22px 2px 6px">Danger zone</h2>
     <button class="ghost wide danger" data-act="wipe">Wipe everything</button>`;
 }
 
@@ -426,7 +561,6 @@ function itemForm(it = {}) {
       <button type="button" class="ghost" data-cancel>Not yet</button>
       <button type="submit" class="primary">Lock it in</button>
     </div>
-    ${it.id ? `<button type="button" class="ghost wide danger" data-act="del-item" data-id="${it.id}">Delete booking</button>` : ''}
   </form>`;
 }
 
@@ -465,17 +599,22 @@ function travelerForm(t = {}) {
 
 // ---------- Routing and rendering ----------
 const views = {
-  home: renderHome, trips: renderTrips, new: renderNew, plan: renderPlan, money: renderMoney,
-  more: renderMore, crew: renderCrew, packing: renderPacking, settings: renderSettings,
+  home: renderHome, trips: renderTrips, new: renderNew, plan: (arg) => renderPlan(arg === 'walk' ? 'walk' : 'list'),
+  item: renderItem, money: renderMoney, search: renderSearch, places: renderPlaces, more: renderMore,
+  crew: renderCrew, packing: renderPacking, settings: renderSettings,
 };
-const NAV_FOR = { home: 'home', trips: 'trips', new: 'trips', plan: 'plan', money: 'money', more: 'more', crew: 'more', packing: 'more', settings: 'more' };
+const NAV_FOR = {
+  home: 'home', trips: 'trips', new: 'trips', plan: 'plan', item: 'plan', money: 'money',
+  search: 'home', places: 'more', more: 'more', crew: 'more', packing: 'more', settings: 'more',
+};
 const FAB_FOR = { plan: 'add-item', money: 'add-expense', crew: 'add-traveler' };
 
 function route() {
-  const name = (location.hash || '#home').slice(1);
+  const [name = 'home', arg] = (location.hash || '#home').slice(1).split('/');
   const key = views[name] ? name : 'home';
-  views[key]();
+  views[key](decodeURIComponent(arg || ''));
   nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.view === NAV_FOR[key]));
+  document.body.classList.toggle('has-bottombar', key === 'item');
   fab.hidden = !FAB_FOR[key];
   fab.dataset.act = FAB_FOR[key] || '';
   window.scrollTo(0, 0);
@@ -494,15 +633,35 @@ sheet.addEventListener('click', (e) => {
   if (e.target.matches('[data-cancel]') || e.target === sheet) closeSheet();
 });
 
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'trip-search') {
+    ui.tripQuery = e.target.value;
+    renderTrips();
+    const box = document.getElementById('trip-search');
+    box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+  } else if (e.target.id === 'global-search') {
+    ui.searchQuery = e.target.value;
+    renderSearch();
+    const box = document.getElementById('global-search');
+    box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+  }
+});
+
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el) return;
+  if (!el || sheet.contains(el)) return;
   const act = el.dataset.act;
   const id = el.dataset.id;
   const trip = cur();
 
   if (act === 'open-trip') {
     setCurrent(id); location.hash = '#home';
+  } else if (act === 'plan-filter') {
+    ui.planFilter = id; route();
+  } else if (act === 'jump-day') {
+    document.getElementById(el.dataset.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (act === 'search-kind') {
+    ui.searchKind = id; renderSearch();
   } else if (act === 'add-item') {
     if (!trip) return toast('Plan a trip first.');
     openSheet(itemForm());
@@ -513,20 +672,22 @@ document.addEventListener('click', async (e) => {
     if (!trip) return toast('Plan a trip first.');
     openSheet(travelerForm());
   } else if (act === 'edit-item') {
-    openSheet(itemForm(trip.items.find((x) => x.id === id)));
+    const it = findItem(trip, id);
+    if (!it) return;
+    openSheet(itemForm(it));
     sheet.querySelector('form').dataset.id = id;
   } else if (act === 'cycle-status') {
-    const it = trip.items.find((x) => x.id === id);
+    const it = findItem(trip, id);
     it.status = NEXT_STATUS[it.status || 'planned'];
     persist(); route();
   } else if (act === 'del-item') {
     if (!confirm('Delete this booking? No take-backs.')) return;
-    const it = trip.items.find((x) => x.id === id);
+    const it = findItem(trip, id);
     if (it?.fileId) await deleteFile(it.fileId).catch(() => {});
     trip.items = trip.items.filter((x) => x.id !== id);
-    persist(); closeSheet(); route();
+    persist(); location.hash = '#plan'; route(); toast('Booking deleted.');
   } else if (act === 'open-file') {
-    const it = trip.items.find((x) => x.id === id);
+    const it = findItem(trip, id);
     const rec = await getFile(it.fileId).catch(() => null);
     if (!rec) return toast('That file went missing. Re-attach it.');
     window.open(URL.createObjectURL(rec.blob), '_blank');
@@ -656,7 +817,7 @@ document.addEventListener('submit', async (e) => {
   // Booking form
   const trip = cur();
   const file = f.querySelector('input[name=file]').files[0];
-  const old = trip.items.find((x) => x.id === f.dataset.id);
+  const old = findItem(trip, f.dataset.id);
   const item = {
     id: f.dataset.id || uid(), type: data.type, title: data.title, date: data.date, time: data.time,
     place: data.place, confirmation: data.confirmation, notes: data.notes,
@@ -708,9 +869,9 @@ function showOnboarding() {
     const last = i === SLIDES_ART.length - 1;
     el.innerHTML = `<div class="onb-top">${last ? '' : '<button data-skip>Skip</button>'}</div>
       <div class="onb-art"><div class="onb-card ${s.cls}">${s.svg}</div></div>
-      <div class="onb-text"><h1 class="large-title">${s.title}</h1><p>${s.body}</p></div>
+      <div class="onb-text"><h1>${s.title}</h1><p>${s.body}</p></div>
       <div class="onb-foot"><div class="dots">${SLIDES_ART.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
-        ${last ? '<button class="cta" data-next>Let\'s disappear</button>' : '<button class="round-btn" data-next aria-label="Next">' + ICON.arrow + '</button>'}
+        ${last ? '<button class="cta" data-next>Let\'s disappear</button>' : '<button class="round-btn sage" data-next aria-label="Next">' + ICON.arrow + '</button>'}
       </div>`;
   };
   el.addEventListener('click', (e) => {
