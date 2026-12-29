@@ -1114,7 +1114,7 @@ function expenseForm(trip, e = {}) {
     <label class="field">Receipt (photo, PDF or text)<input name="file" type="file" accept="application/pdf,text/*,image/*"></label>
     <button type="button" class="ghost wide" data-act="ocr-receipt" style="margin-bottom:8px">Read photo text</button>
     ${e.attachmentName ? `<p class="muted">Attached: ${esc(e.attachmentName)}</p>` : ''}
-    <p class="muted" style="font-size:.86rem">Text and PDF receipts fill in blank fields, including line items. Photos are kept; "Read photo text" tries to read them with a free reader that downloads once. Check every field before saving.</p>
+    <p class="muted" style="font-size:.86rem">Text and PDF receipts fill in blank fields, including line items. Photos are kept; "Read photo text" needs an internet connection the first time, and the free reader is then kept by the browser. Check every field before saving.</p>
     <div class="row actions">
       ${isEdit ? `<button type="button" class="ghost danger" data-act="del-expense" data-id="${e.id}">Delete</button>` : ''}
       <button type="button" class="ghost" data-cancel>Not yet</button>
@@ -1222,7 +1222,7 @@ document.addEventListener('change', async (e) => {
   fillReceipt(input.form, text);
 });
 
-// Photo reading is optional. It loads a free OCR library the first time, so it needs a connection then.
+// Photo reading is optional. A free OCR reader loads from the internet the first time, then the browser keeps it.
 let ocrLoading = null;
 function loadOcr() {
   if (window.Tesseract) return Promise.resolve(window.Tesseract);
@@ -1250,7 +1250,7 @@ document.addEventListener('click', async (e) => {
     const { data } = await T.recognize(file, 'eng');
     fillReceipt(form, data.text || '');
   } catch {
-    toast('Could not read the photo. It needs a connection the first time. Type the details in.');
+    toast('Could not read the photo. Check the connection (needed the first time) or type the details in.');
   } finally {
     btn.disabled = false;
     btn.textContent = 'Read photo text';
