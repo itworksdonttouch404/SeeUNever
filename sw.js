@@ -1,5 +1,5 @@
 // Offline support: cache the app shell on install, serve cache first, then network.
-const CACHE = 'seeunever-v7';
+const CACHE = 'seeunever-v8';
 const SHELL = [
   './',
   './index.html',

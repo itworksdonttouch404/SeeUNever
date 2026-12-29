@@ -91,6 +91,20 @@ function statusPill(status) {
   return `<span class="pill ${cls}">${label}</span>`;
 }
 
+// ---------- Cover photos (optional, stored on the device) ----------
+function coverBlock(trip) {
+  return trip.coverId ? `<div class="cover" data-cover="${trip.coverId}" role="img" aria-label="Cover photo for ${esc(trip.name)}"></div>` : '';
+}
+
+// Fills every cover element on the current view from the file store.
+async function hydrateCovers() {
+  const els = view.querySelectorAll('[data-cover]');
+  for (const el of els) {
+    const rec = await getFile(el.dataset.cover).catch(() => null);
+    if (rec && el.isConnected) el.style.backgroundImage = `url("${URL.createObjectURL(rec.blob)}")`;
+  }
+}
+
 // ---------- Views ----------
 function renderHome() {
   const trip = cur();
@@ -119,6 +133,7 @@ function renderHome() {
   }
 
   view.innerHTML = `
+    ${coverBlock(trip)}
     <p class="muted">${esc(trip.name)}</p>
     <h1 class="hero">Where are we <em class="c-coral">disappearing</em> to?</h1>
     <p class="countdown">${esc(countdownText(trip, today))}</p>
@@ -147,6 +162,7 @@ function renderTrips() {
   const live = state.trips.filter((t) => tripStatus(t, today) !== 'completed');
   const past = state.trips.filter((t) => tripStatus(t, today) === 'completed');
   const card = (t) => `<article class="card trip-card" data-act="open-trip" data-id="${t.id}" tabindex="0">
+      ${t.coverId ? `<span class="thumb cover-thumb" data-cover="${t.coverId}"></span>` : ''}
       <div class="grow">
         <h3>${esc(t.name)}</h3>
         <p class="muted">${esc(t.startDate)} to ${esc(t.endDate)}</p>
@@ -169,6 +185,7 @@ function renderNew() {
       <label class="field">Leaving<input name="startDate" type="date" required></label>
       <label class="field">Back home<input name="endDate" type="date" required></label>
       <label class="field">Max walk between stops (metres)<input name="walkLimitMeters" type="number" min="50" step="50" value="400"></label>
+      <label class="field">Cover photo <span class="muted">(optional)</span><input name="cover" type="file" accept="image/*"></label>
       <button type="submit" class="cta wide">${btnIcon('plane')} Lock it in</button>
     </form>`;
 }
@@ -311,6 +328,8 @@ function renderSettings() {
       <label class="field">Leaving<input name="startDate" type="date" required value="${esc(trip.startDate)}"></label>
       <label class="field">Back home<input name="endDate" type="date" required value="${esc(trip.endDate)}"></label>
       <label class="field">Max walk between stops (metres)<input name="walkLimitMeters" type="number" min="50" step="50" value="${trip.walkLimitMeters}"></label>
+      <label class="field">Cover photo <span class="muted">(optional)</span><input name="cover" type="file" accept="image/*"></label>
+      ${trip.coverId ? `<label class="check"><input type="checkbox" name="removeCover"> Remove current cover photo</label>` : ''}
       <button type="submit" class="ghost wide">Lock it in</button>
     </form>
     <button class="ghost wide danger" data-act="delete-trip">Delete this trip</button>` : '';
@@ -381,6 +400,7 @@ function route() {
   fab.hidden = !FAB_FOR[key];
   fab.dataset.act = FAB_FOR[key] || '';
   window.scrollTo(0, 0);
+  hydrateCovers();
 }
 
 // ---------- Events ----------
@@ -440,6 +460,7 @@ document.addEventListener('click', async (e) => {
     trip.completedAt = null; persist(); route();
   } else if (act === 'delete-trip') {
     if (!confirm(`Delete "${trip.name}" and all its receipts? No take-backs.`)) return;
+    if (trip.coverId) await deleteFile(trip.coverId).catch(() => {});
     state.trips = state.trips.filter((t) => t.id !== trip.id);
     state.activeTripId = state.trips[0]?.id || null;
     persist(); location.hash = '#home'; route();
@@ -469,8 +490,13 @@ document.addEventListener('submit', async (e) => {
     const trip = {
       id: uid(), name: data.name, startDate: data.startDate, endDate: data.endDate,
       walkLimitMeters: Number(data.walkLimitMeters) || 400, budget: null, completedAt: null,
-      travelers: [], items: [], packing: [],
+      travelers: [], items: [], packing: [], coverId: null,
     };
+    const cover = f.querySelector('input[name=cover]').files[0];
+    if (cover) {
+      trip.coverId = trip.id + '-cover';
+      try { await saveFile(trip.coverId, cover, cover.name); } catch { trip.coverId = null; toast('Could not store the cover photo.'); }
+    }
     state.trips.push(trip); state.activeTripId = trip.id; persist();
     location.hash = '#home'; route(); toast('Escape planned. Now add the receipts.');
     return;
@@ -482,6 +508,15 @@ document.addEventListener('submit', async (e) => {
       name: data.name, startDate: data.startDate, endDate: data.endDate,
       walkLimitMeters: Math.max(50, Number(data.walkLimitMeters) || 400),
     });
+    const cover = f.querySelector('input[name=cover]').files[0];
+    if (data.removeCover && trip.coverId) {
+      await deleteFile(trip.coverId).catch(() => {});
+      trip.coverId = null;
+    }
+    if (cover) {
+      trip.coverId = trip.id + '-cover';
+      try { await saveFile(trip.coverId, cover, cover.name); } catch { toast('Could not store the cover photo.'); }
+    }
     persist(); route(); toast('Saved.');
     return;
   }
