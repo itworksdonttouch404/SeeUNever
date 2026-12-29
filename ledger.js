@@ -329,8 +329,31 @@ export function parseReceiptText(text = '') {
   };
 }
 
+// What is still owed from one person to another, in base cents (0 if nothing).
+export function transferBetween(trip, from, to) {
+  return settlePlan(ledger(trip)).find((t) => t.from === from && t.to === to)?.cents || 0;
+}
+
+// Records money actually paid. Partial amounts are allowed, up to what is owed.
 export function recordReimbursement(trip, { from, to, cents, date, id }) {
-  if (!(cents > 0) || from === to) return { ok: false, error: 'Nothing to record.' };
+  if (!(cents > 0) || from === to) return { ok: false, error: 'Enter an amount above zero.' };
+  const max = transferBetween(trip, from, to);
+  if (!max) return { ok: false, error: 'Nothing is owed between these two people.' };
+  if (cents > max) return { ok: false, error: `Only ${fmt(max)} is owed. Enter up to that amount.` };
   trip.reimbursements = [...(trip.reimbursements || []), { id: id || uid(), from, to, cents, date }];
   return { ok: true };
+}
+
+// Line items from a text receipt: "Pad thai 12.50" per line. Totals and tax lines are skipped.
+const NOT_ITEM = /total|sub-?total|tax|gst|sst|vat|service|\bsvc\b|change|cash|visa|master|card|rounding|discount|tel|date|receipt|invoice|thank|amount due|balance/i;
+export function parseReceiptItems(text = '') {
+  const out = [];
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = line.match(/^(.*?[A-Za-z].*?)\s+(?:RM\s*|[£$€]\s*)?(\d{1,6}[.,]\d{2})$/);
+    if (!m || NOT_ITEM.test(line)) continue;
+    const cents = toCents(m[2].replace(',', '.'));
+    if (cents > 0) out.push({ name: m[1].replace(/\s+/g, ' ').trim(), cents });
+  }
+  return out;
 }

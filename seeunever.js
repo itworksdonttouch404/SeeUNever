@@ -8,7 +8,7 @@ import { loadState, saveState, clearAllState, saveFile, getFile, deleteFile } fr
 import { ICON, typeIcon, TYPE_CLASS, SLIDES_ART } from './icons.js';
 import {
   ME as LEDGER_ME, upgradeTrip, peopleOf, summary, buildExpense, findDuplicate, recordReimbursement,
-  parseItemLines, parseSplitLines, parseReceiptText, toCents, fmt, PAY_METHODS,
+  parseItemLines, parseSplitLines, parseReceiptText, parseReceiptItems, transferBetween, toCents, fmt, PAY_METHODS,
 } from './ledger.js';
 
 const view = document.getElementById('view');
@@ -641,9 +641,7 @@ document.addEventListener('click', async (e) => {
     if (!rec) return toast('That file went missing. Re-attach it.');
     window.open(URL.createObjectURL(rec.blob), '_blank');
   } else if (act === 'mark-paid') {
-    const r = recordReimbursement(trip, { from: el.dataset.from, to: el.dataset.to, cents: Number(el.dataset.cents), date: todayIso() });
-    if (!r.ok) return toast(r.error);
-    persist(); route(); toast('Recorded as paid.');
+    openSheet(paymentForm(trip, el.dataset.from, el.dataset.to));
   } else if (act === 'del-reimb') {
     trip.reimbursements = trip.reimbursements.filter((x) => x.id !== id);
     persist(); route(); toast('Payment removed.');
@@ -693,7 +691,7 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('submit', async (e) => {
   const f = e.target;
-  if (!['trip-form', 'settings-form', 'budget-form', 'packing-form', 'item-form', 'expense-form', 'traveler-form', 'essentials-form', 'share-form'].includes(f.id)) return;
+  if (!['trip-form', 'settings-form', 'budget-form', 'packing-form', 'item-form', 'expense-form', 'traveler-form', 'essentials-form', 'share-form', 'payment-form'].includes(f.id)) return;
   e.preventDefault();
   const data = Object.fromEntries(new FormData(f).entries());
 
@@ -763,6 +761,12 @@ document.addEventListener('submit', async (e) => {
     const i = trip.travelers.findIndex((x) => x.id === t.id);
     if (i >= 0) trip.travelers[i] = t; else trip.travelers.push(t);
     persist(); closeSheet(); route();
+    return;
+  }
+  if (f.id === 'payment-form') {
+    const r = recordReimbursement(cur(), { from: f.dataset.from, to: f.dataset.to, cents: toCents(data.amount || '') ?? 0, date: data.date });
+    if (!r.ok) return toast(r.error);
+    persist(); closeSheet(); route(); toast('Payment recorded.');
     return;
   }
   if (f.id === 'essentials-form') {
@@ -1108,8 +1112,9 @@ function expenseForm(trip, e = {}) {
 
     <label class="field">Notes<textarea name="notes">${esc(e.notes)}</textarea></label>
     <label class="field">Receipt (photo, PDF or text)<input name="file" type="file" accept="application/pdf,text/*,image/*"></label>
+    <button type="button" class="ghost wide" data-act="ocr-receipt" style="margin-bottom:8px">Read photo text</button>
     ${e.attachmentName ? `<p class="muted">Attached: ${esc(e.attachmentName)}</p>` : ''}
-    <p class="muted" style="font-size:.86rem">Text and PDF receipts fill in blank fields for you. Check them before saving. Photos are kept but not read.</p>
+    <p class="muted" style="font-size:.86rem">Text and PDF receipts fill in blank fields, including line items. Photos are kept; "Read photo text" tries to read them with a free reader that downloads once. Check every field before saving.</p>
     <div class="row actions">
       ${isEdit ? `<button type="button" class="ghost danger" data-act="del-expense" data-id="${e.id}">Delete</button>` : ''}
       <button type="button" class="ghost" data-cancel>Not yet</button>
@@ -1170,26 +1175,100 @@ async function saveExpenseForm(f) {
   persist(); closeSheet(); route(); toast('Expense saved.');
 }
 
-// Fills blank expense fields from a text or PDF receipt. The user checks them before saving.
-document.addEventListener('change', async (e) => {
-  const input = e.target;
-  if (input.name !== 'file' || input.form?.id !== 'expense-form' || !input.files[0]) return;
-  const file = input.files[0];
-  let text = '';
-  try { text = /\.pdf$/i.test(file.name) ? pdfText(await file.arrayBuffer()) : await file.text(); } catch { text = ''; }
+// Fills blank expense fields from receipt text. The user checks everything before saving.
+function fillReceipt(form, text) {
   const r = parseReceiptText(text);
-  const form = input.form;
-  const setIfBlank = (name, value) => { const el = form.elements[name]; if (el && value !== null && value !== undefined && value !== '' && !el.value) el.value = value; };
+  const items = parseReceiptItems(text);
+  const setIfBlank = (name, value) => {
+    const el = form.elements[name];
+    if (el && value !== null && value !== undefined && value !== '' && !el.value) el.value = value;
+  };
   setIfBlank('title', r.merchant);
   setIfBlank('merchant', r.merchant);
   setIfBlank('date', r.date);
   setIfBlank('amount', r.totalCents !== null ? fmt(r.totalCents) : null);
   setIfBlank('tax', r.taxCents !== null ? fmt(r.taxCents) : null);
   setIfBlank('serviceCharge', r.serviceCents !== null ? fmt(r.serviceCents) : null);
-  if (r.currency) { const cur = form.elements.currency; if (cur && (cur.value === '' || cur.value === (cur.defaultValue || ''))) { cur.value = r.currency; cur.dispatchEvent(new Event('input', { bubbles: true })); } }
-  if (r.totalCents === null && !r.merchant) return toast('Could not read that receipt. Type the details in; the file is still attached.');
-  toast('Read the receipt. Check the amount and currency before saving.');
+  if (r.currency) {
+    const cur = form.elements.currency;
+    if (cur && (cur.value === '' || cur.value === cur.defaultValue)) {
+      cur.value = r.currency;
+      cur.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  const ta = form.elements.items;
+  if (items.length && ta && !ta.value.trim()) {
+    ta.value = items.map((it) => `${it.name} ${fmt(it.cents)}`).join('\n');
+    const modeItems = form.querySelector('input[name=mode][value=items]');
+    if (modeItems) modeItems.checked = true;
+  }
+  if (!items.length && r.totalCents === null && !r.merchant) {
+    return toast('Could not read that receipt. Type the details in; the file is still attached.');
+  }
+  toast(items.length
+    ? `Read ${items.length} items. Check names, amounts and who each one is for.`
+    : 'Read the receipt. Check the amount and currency before saving.');
+}
+
+document.addEventListener('change', async (e) => {
+  const input = e.target;
+  if (input.name !== 'file' || input.form?.id !== 'expense-form' || !input.files[0]) return;
+  const file = input.files[0];
+  if (/^image\//.test(file.type) || /\.(jpe?g|png|heic|webp)$/i.test(file.name)) {
+    return toast('Photo attached. Tap "Read photo text" to read it, or type the details in.');
+  }
+  let text = '';
+  try { text = /\.pdf$/i.test(file.name) ? pdfText(await file.arrayBuffer()) : await file.text(); } catch { text = ''; }
+  fillReceipt(input.form, text);
 });
+
+// Photo reading is optional. It loads a free OCR library the first time, so it needs a connection then.
+let ocrLoading = null;
+function loadOcr() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!ocrLoading) {
+    ocrLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+      s.onload = () => resolve(window.Tesseract);
+      s.onerror = () => { ocrLoading = null; reject(new Error('offline')); };
+      document.head.appendChild(s);
+    });
+  }
+  return ocrLoading;
+}
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act="ocr-receipt"]');
+  if (!btn) return;
+  const form = btn.closest('form');
+  const file = form?.elements.file?.files[0];
+  if (!file) return toast('Attach a photo first.');
+  btn.disabled = true;
+  btn.textContent = 'Reading photo…';
+  try {
+    const T = await loadOcr();
+    const { data } = await T.recognize(file, 'eng');
+    fillReceipt(form, data.text || '');
+  } catch {
+    toast('Could not read the photo. It needs a connection the first time. Type the details in.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Read photo text';
+  }
+});
+
+function paymentForm(trip, from, to) {
+  const max = transferBetween(trip, from, to);
+  const base = trip.baseCurrency || 'MYR';
+  return `<h2>Record a payment</h2>
+  <form id="payment-form" class="form" data-from="${from}" data-to="${to}">
+    <p class="lede">${esc(personName(trip, from))} pays ${esc(personName(trip, to))}. Still owed: ${esc(base)} ${fmt(max)}.</p>
+    <label class="field">Amount actually paid (${esc(base)})<input name="amount" type="number" min="0" step="0.01" max="${fmt(max)}" value="${fmt(max)}" required></label>
+    <label class="field">Date paid<input name="date" type="date" value="${todayIso()}" required></label>
+    <p class="muted" style="font-size:.86rem">Only record a payment once it has really happened. Partial amounts are fine.</p>
+    <div class="row actions"><button type="button" class="ghost" data-cancel>Not yet</button><button type="submit" class="primary">Record payment</button></div>
+  </form>`;
+}
 
 // Show the exchange-rate field only when the currency differs from the trip's currency.
 document.addEventListener('input', (e) => {
