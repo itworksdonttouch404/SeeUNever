@@ -10,24 +10,19 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="theme.css">
   <title>SeeUNever ✈️</title>
 </head>
 <body>
   <main id="view" class="wrap" aria-live="polite"></main>
 
-  <button id="fab" class="fab" aria-label="Plan your escape">+</button>
+  <button id="fab" class="fab" aria-label="Add">+</button>
 
   <div id="sheet" class="sheet" hidden></div>
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <nav id="nav" class="nav">
-    <a href="#timeline" data-view="timeline">My Trips</a>
-    <a href="#travelers" data-view="travelers">Crew</a>
-    <a href="#day" data-view="day">Steps</a>
-    <a href="#settings" data-view="settings">Control</a>
-  </nav>
+  <nav id="nav" class="nav" aria-label="Main"></nav>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="seeunever.js"></script>
 </body>
 </html>

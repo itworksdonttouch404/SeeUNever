@@ -65,3 +65,34 @@ export async function deleteFile(id) {
     tx.onerror = () => { db.close(); reject(tx.error); };
   });
 }
+
+// ---- Version 2: many trips in one saved state ----
+const STATE_KEY = 'seeunever.v2';
+
+// Returns { state } for v2 data, { legacyTrip } for old single-trip data, or null.
+export function loadState() {
+  try {
+    const raw = localStorage.getItem(STATE_KEY);
+    if (raw) return { state: JSON.parse(raw) };
+    const old = localStorage.getItem(TRIP_KEY);
+    if (old) return { legacyTrip: JSON.parse(old) };
+  } catch {
+    /* corrupted data: treat as empty */
+  }
+  return null;
+}
+
+export function saveState(state) {
+  try {
+    localStorage.setItem(STATE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Wipes all trip data on this phone, including the old single-trip key.
+export function clearAllState() {
+  localStorage.removeItem(STATE_KEY);
+  localStorage.removeItem(TRIP_KEY);
+}

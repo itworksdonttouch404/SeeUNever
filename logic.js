@@ -66,3 +66,75 @@ export function parseBackup(text) {
   }
   return { ok: true, data: obj };
 }
+
+// ---- Trip-level logic (v2) ----
+
+const DAY_MS = 86400000;
+const isoMs = (s) => Date.parse(s + 'T00:00:00Z');
+
+// Whole days from fromIso to toIso (negative if toIso is earlier).
+export function daysUntil(fromIso, toIso) {
+  return Math.round((isoMs(toIso) - isoMs(fromIso)) / DAY_MS);
+}
+
+// 'upcoming' | 'active' | 'completed'. A manual completion overrides the dates.
+export function tripStatus(trip, today) {
+  if (trip.completedAt) return 'completed';
+  if (today < trip.startDate) return 'upcoming';
+  if (today <= trip.endDate) return 'active';
+  return 'completed';
+}
+
+export function countdownText(trip, today) {
+  const status = tripStatus(trip, today);
+  if (status === 'upcoming') {
+    const n = daysUntil(today, trip.startDate);
+    return `${n} ${n === 1 ? 'day' : 'days'} until nobody can reach me`;
+  }
+  if (status === 'active') return 'Disappearance in progress. Ignore your inbox. ✈️';
+  return 'Disappearance successfully completed ✅';
+}
+
+export function totalSpent(items) {
+  return items.reduce((sum, it) => {
+    const n = typeof it.cost === 'string' ? Number(it.cost) : it.cost;
+    return sum + (typeof n === 'number' && Number.isFinite(n) ? n : 0);
+  }, 0);
+}
+
+export function packingProgress(list) {
+  return { done: list.filter((p) => p.done).length, total: list.length };
+}
+
+// Turns a version 1 single trip into a version 2 trip. Keeps every existing field.
+export function migrateV1(v1, id) {
+  return {
+    id,
+    name: v1.name,
+    startDate: v1.startDate,
+    endDate: v1.endDate,
+    walkLimitMeters: v1.walkLimitMeters ?? DEFAULT_LIMIT_METERS,
+    budget: null,
+    completedAt: null,
+    travelers: v1.travelers || [],
+    items: (v1.items || []).map((it) => ({ cost: 0, ...it, cost: typeof it.cost === 'number' ? it.cost : 0 })),
+    packing: [],
+  };
+}
+
+// Version 2 backup: { version: 2, trips: [...] }.
+export function parseBackupV2(text) {
+  let obj;
+  try {
+    obj = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'This file is not valid JSON.' };
+  }
+  if (!obj || typeof obj !== 'object' || obj.version !== 2 || !Array.isArray(obj.trips)) {
+    return { ok: false, error: 'This is not a SeeUNever backup file (version 2).' };
+  }
+  const bad = obj.trips.some((t) => !t || typeof t !== 'object' || typeof t.name !== 'string' ||
+    !Array.isArray(t.items) || !Array.isArray(t.travelers));
+  if (bad) return { ok: false, error: 'One or more trips in this file are incomplete.' };
+  return { ok: true, data: obj };
+}
