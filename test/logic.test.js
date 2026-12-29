@@ -82,8 +82,8 @@ test('countdown copy for each state, with singular day', () => {
   const t = { startDate: '2027-04-03', endDate: '2027-04-10' };
   assert.equal(countdownText(t, '2027-04-02'), '1 day until nobody can reach me');
   assert.equal(countdownText(t, '2026-12-29'), '95 days until nobody can reach me');
-  assert.equal(countdownText(t, '2027-04-05'), 'Disappearance in progress. Ignore your inbox. ✈️');
-  assert.equal(countdownText(t, '2027-04-11'), 'Disappearance successfully completed ✅');
+  assert.equal(countdownText(t, '2027-04-05'), 'Disappearance in progress. Ignore your inbox.');
+  assert.equal(countdownText(t, '2027-04-11'), 'Disappearance successfully completed');
 });
 
 test('total spent sums numeric costs only', () => {

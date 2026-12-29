@@ -185,7 +185,7 @@ function renderNew() {
       <label class="field">Leaving<input name="startDate" type="date" required></label>
       <label class="field">Back home<input name="endDate" type="date" required></label>
       <label class="field">Max walk between stops (metres)<input name="walkLimitMeters" type="number" min="50" step="50" value="400"></label>
-      <label class="field">Cover photo <span class="muted">(optional)</span><input name="cover" type="file" accept="image/*"></label>
+      <label class="field"><span>Cover photo <span class="muted">(optional)</span></span><input name="cover" type="file" accept="image/*"></label>
       <button type="submit" class="cta wide">${btnIcon('plane')} Lock it in</button>
     </form>`;
 }
@@ -284,7 +284,7 @@ function renderBudget() {
       <label class="field">Budget for this trip<input name="budget" type="number" min="0" step="1" value="${budget ?? ''}" placeholder="e.g. 3000"></label>
       <button type="submit" class="ghost wide">Save budget</button>
     </form>
-    ${budget ? `<div class="bar"><span style="width:${pct}%"></span></div><p class="muted">${verdict}</p>` : `<p class="muted">${verdict}</p>`}
+    ${budget ? `<div class="bar${spent > budget ? ' over' : ''}"><span style="width:${pct}%"></span></div><p class="muted">${verdict}</p>` : `<p class="muted">${verdict}</p>`}
     <h2 class="section-title">Where it went</h2>
     ${trip.items.filter((it) => it.cost).length ? sortedItems(trip).filter((it) => it.cost).map((it) => `<div class="stop">
       <span>${esc(it.title)}</span><span>${money(it.cost)}</span></div>`).join('')
@@ -328,7 +328,7 @@ function renderSettings() {
       <label class="field">Leaving<input name="startDate" type="date" required value="${esc(trip.startDate)}"></label>
       <label class="field">Back home<input name="endDate" type="date" required value="${esc(trip.endDate)}"></label>
       <label class="field">Max walk between stops (metres)<input name="walkLimitMeters" type="number" min="50" step="50" value="${trip.walkLimitMeters}"></label>
-      <label class="field">Cover photo <span class="muted">(optional)</span><input name="cover" type="file" accept="image/*"></label>
+      <label class="field"><span>Cover photo <span class="muted">(optional)</span></span><input name="cover" type="file" accept="image/*"></label>
       ${trip.coverId ? `<label class="check"><input type="checkbox" name="removeCover"> Remove current cover photo</label>` : ''}
       <button type="submit" class="ghost wide">Lock it in</button>
     </form>

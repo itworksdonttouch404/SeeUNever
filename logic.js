@@ -91,8 +91,8 @@ export function countdownText(trip, today) {
     const n = daysUntil(today, trip.startDate);
     return `${n} ${n === 1 ? 'day' : 'days'} until nobody can reach me`;
   }
-  if (status === 'active') return 'Disappearance in progress. Ignore your inbox. ✈️';
-  return 'Disappearance successfully completed ✅';
+  if (status === 'active') return 'Disappearance in progress. Ignore your inbox.';
+  return 'Disappearance successfully completed';
 }
 
 export function totalSpent(items) {
