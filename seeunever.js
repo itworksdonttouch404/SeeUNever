@@ -539,6 +539,8 @@ function renderSettings() {
     <button class="ghost wide danger" style="margin-top:10px" data-act="delete-trip">Delete this trip</button>` : '';
   view.innerHTML = topbar('Control room', '#more') + `<h1 class="large-title">Control room</h1>
     ${tripForm}
+    <h2 style="margin:22px 2px 6px">Appearance</h2>
+    <div class="seg seg3" role="group" aria-label="Appearance">${['system', 'light', 'dark'].map((m) => `<button data-act="theme" data-id="${m}" class="${(localStorage.getItem(THEME_KEY) || 'system') === m ? 'on' : ''}" aria-pressed="${(localStorage.getItem(THEME_KEY) || 'system') === m}">${{ system: 'Auto', light: 'Light', dark: 'Dark' }[m]}</button>`).join('')}</div>
     <h2 style="margin:22px 2px 6px">Safety net</h2>
     <p class="muted">Your data lives on this phone only. Export a backup so one dropped phone doesn't ruin the trip. Photos and attached files are not in the backup.</p>
     <button class="ghost wide" data-act="enable-alerts">Turn on phone alerts</button>
@@ -1030,6 +1032,21 @@ document.addEventListener('click', async (e) => {
   route();
 });
 
+// ---------- Appearance (light, dark or automatic) ----------
+const THEME_KEY = 'seeunever.theme';
+function applyTheme() {
+  const pref = localStorage.getItem(THEME_KEY) || 'system';
+  const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act="theme"]');
+  if (!btn) return;
+  localStorage.setItem(THEME_KEY, btn.dataset.id);
+  applyTheme();
+  route();
+});
+
 // ---------- Start ----------
 const NAV_ITEMS = [
   ['home', 'Home', ICON.home], ['trips', 'Trips', ICON.trips], ['plan', 'Plan', ICON.calendar],
@@ -1039,6 +1056,8 @@ const HREF = { home: '#home', trips: '#trips', plan: '#plan', money: '#money', m
 nav.innerHTML = NAV_ITEMS.map(([key, label, icon]) =>
   `<a href="${HREF[key]}" data-view="${key}"><span class="ic">${icon}</span><span>${label}</span></a>`).join('');
 
+applyTheme();
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 initState();
 window.addEventListener('hashchange', route);
 route();
