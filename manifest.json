@@ -1,0 +1,13 @@
+{
+  "name": "SeeUNever",
+  "short_name": "SeeUNever",
+  "description": "Plan your escape. See you never.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf5ef",
+  "theme_color": "#1b2a4a",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
