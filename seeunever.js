@@ -2,6 +2,7 @@ import {
   passportStatus, dayWalkPlan, walkMinutes, parseBackup, parseBackupV2, migrateV1, normalizeTrip,
   tripStatus, countdownText, daysUntil, totalSpent, expensesTotal, spendByCategory, splitBalances, settle,
   readiness, packingProgress, PACK_CATEGORIES, EXPENSE_CATEGORIES, ME,
+  remindersFor, todaysItems, parseBookingText, buildShareHtml,
 } from './logic.js';
 import { loadState, saveState, clearAllState, saveFile, getFile, deleteFile } from './storage.js';
 import { ICON, typeIcon, TYPE_CLASS, SLIDES_ART } from './icons.js';
@@ -179,11 +180,14 @@ function renderHome() {
     bottom = `<button class="ghost wide" style="margin-top:14px" data-act="mark-complete">Mark as completed</button>`;
   }
 
+  const alerts = remindersFor(trip, Date.now(), today);
+  maybeNotify(alerts);
   view.innerHTML = `
     <header class="topbar"><a class="round-btn" href="#trips" aria-label="All trips">${ICON.trips}</a>
       <span class="title">${esc(trip.name)}</span>
       <a class="round-btn" href="#search" aria-label="Search">${ICON.search}</a></header>
 
+    ${todayBlock(trip, alerts, todaysItems(trip, today), status)}
     <div class="hero-card" ${trip.coverId ? `data-cover="${trip.coverId}"` : ''}>
       <div class="hero-text"><h1>${esc(trip.name)}</h1><p>${esc(countdownText(trip, today))}</p></div>
     </div>
@@ -470,6 +474,8 @@ function renderMore() {
       ${row('#packing', ICON.bag, 'Things you better not forget', packing ? `${packing.done} of ${packing.total} packed` : 'Packing checklist')}
     </div></section>
     <section class="block"><div class="section-head"><h2>App</h2></div><div class="group">
+      ${row('#essentials', ICON.wallet, 'Essentials', 'Local time, currency, emergency contacts, codes')}
+      ${row('#share', ICON.share, 'Share itinerary', 'A read-only file for family')}
       ${row('#settings', ICON.gear, 'Control room', 'Trip settings, backups and reset')}
     </div></section>`;
 }
@@ -535,6 +541,7 @@ function renderSettings() {
     ${tripForm}
     <h2 style="margin:22px 2px 6px">Safety net</h2>
     <p class="muted">Your data lives on this phone only. Export a backup so one dropped phone doesn't ruin the trip. Photos and attached files are not in the backup.</p>
+    <button class="ghost wide" data-act="enable-alerts">Turn on phone alerts</button>
     <button class="ghost wide" data-act="export">Export backup</button>
     <label class="field">Import a backup
       <input id="import" type="file" accept="application/json,.json"></label>
@@ -555,7 +562,8 @@ function itemForm(it = {}) {
     <label class="field">Cost<input name="cost" type="number" min="0" step="0.01" value="${it.cost ?? ''}"></label>
     <label class="field">Walk to the next stop (metres)<input name="walkToNextMeters" type="number" min="0" step="10" value="${it.walkToNextMeters ?? ''}"></label>
     <label class="field">Notes<textarea name="notes">${esc(it.notes)}</textarea></label>
-    <label class="field">Attach a file (PDF or photo)<input name="file" type="file" accept="application/pdf,image/*"></label>
+    <label class="field">Attach and read a file (text, email, PDF)<input name="file" type="file" accept="application/pdf,text/*,.eml,.json,image/*"></label>
+    <p class="muted" style="font-size:.86rem">Text and PDF files fill the empty fields for you. Photos are attached only; type those details in.</p>
     ${it.fileName ? `<p class="muted">Current file: ${esc(it.fileName)}</p>` : ''}
     <div class="row actions">
       <button type="button" class="ghost" data-cancel>Not yet</button>
@@ -601,11 +609,11 @@ function travelerForm(t = {}) {
 const views = {
   home: renderHome, trips: renderTrips, new: renderNew, plan: (arg) => renderPlan(arg === 'walk' ? 'walk' : 'list'),
   item: renderItem, money: renderMoney, search: renderSearch, places: renderPlaces, more: renderMore,
-  crew: renderCrew, packing: renderPacking, settings: renderSettings,
+  crew: renderCrew, packing: renderPacking, settings: renderSettings, essentials: renderEssentials, share: renderShare,
 };
 const NAV_FOR = {
   home: 'home', trips: 'trips', new: 'trips', plan: 'plan', item: 'plan', money: 'money',
-  search: 'home', places: 'more', more: 'more', crew: 'more', packing: 'more', settings: 'more',
+  search: 'home', places: 'more', more: 'more', crew: 'more', packing: 'more', settings: 'more', essentials: 'more', share: 'more',
 };
 const FAB_FOR = { plan: 'add-item', money: 'add-expense', crew: 'add-traveler' };
 
@@ -735,7 +743,7 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('submit', async (e) => {
   const f = e.target;
-  if (!['trip-form', 'settings-form', 'budget-form', 'packing-form', 'item-form', 'expense-form', 'traveler-form'].includes(f.id)) return;
+  if (!['trip-form', 'settings-form', 'budget-form', 'packing-form', 'item-form', 'expense-form', 'traveler-form', 'essentials-form', 'share-form'].includes(f.id)) return;
   e.preventDefault();
   const data = Object.fromEntries(new FormData(f).entries());
 
@@ -814,6 +822,21 @@ document.addEventListener('submit', async (e) => {
     persist(); closeSheet(); route();
     return;
   }
+  if (f.id === 'essentials-form') {
+    cur().essentials = { timezone: data.timezone.trim(), home: data.home.trim().toUpperCase(), currency: data.currency.trim().toUpperCase(), rate: Number(data.rate) || 0 };
+    persist(); route(); toast('Essentials saved.');
+    return;
+  }
+  if (f.id === 'share-form') {
+    const trip = cur();
+    const url = URL.createObjectURL(new Blob([buildShareHtml(trip, { includeCosts: !!data.costs })], { type: 'text/html' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${trip.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-itinerary.html`;
+    a.click();
+    toast('Itinerary file created. Send it to family.');
+    return;
+  }
   // Booking form
   const trip = cur();
   const file = f.querySelector('input[name=file]').files[0];
@@ -883,6 +906,129 @@ function showOnboarding() {
   });
   draw();
 }
+
+// ---------- Phase 2: during the trip ----------
+function localTimeText(tz) {
+  if (!tz) return 'Set a time zone in Essentials';
+  try {
+    return new Date().toLocaleTimeString(undefined, { timeZone: tz, hour: '2-digit', minute: '2-digit' }) + ' · ' + tz;
+  } catch { return 'Check the time zone name'; }
+}
+
+function todayBlock(trip, alerts, todays, status) {
+  const alertHtml = alerts.length ? `<section class="block"><div class="section-head"><h2>Heads up</h2></div><div class="group">${alerts.map((a) =>
+    `<div class="li"><span class="status-btn ${a.level === 'now' ? 'skipped' : ''}" aria-hidden="true">!</span><span class="grow">${esc(a.text)}</span></div>`).join('')}</div></section>` : '';
+  if (status !== 'active') return alertHtml;
+  const e = trip.essentials || {};
+  return `${alertHtml}<section class="block"><div class="section-head"><h2>Today</h2><span class="muted">${esc(localTimeText(e.timezone))}</span></div>
+    <div class="group">${todays.length ? todays.map((it) => `<a class="li" href="#item/${it.id}"><span class="li-time">${esc(it.time || '—')}</span>
+      <span class="grow"><b>${esc(it.title)}</b><span class="muted">${esc(it.place || '')}</span></span><span class="ic">${ICON.arrow}</span></a>`).join('')
+      : '<div class="li muted">Nothing booked today. Enjoy it.</div>'}</div>
+    <div class="quick" style="margin-top:10px">
+      <a class="quick-btn" href="#essentials"><span class="ic">${ICON.wallet}</span>Essentials</a>
+      <a class="quick-btn" href="#places"><span class="ic">${ICON.map}</span>Places</a>
+      <a class="quick-btn" href="#crew"><span class="ic">${ICON.people}</span>Emergency</a></div></section>`;
+}
+
+// Alerts go to the phone only if the user turned them on; each one fires once per day.
+function maybeNotify(alerts) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const key = `seeunever.notified.${todayIso()}`;
+  const seen = JSON.parse(sessionStorage.getItem(key) || '[]');
+  alerts.filter((a) => a.level === 'now' && !seen.includes(a.id)).forEach((a) => {
+    seen.push(a.id);
+    try { new Notification('SeeUNever', { body: a.text }); } catch { /* blocked by the browser */ }
+  });
+  sessionStorage.setItem(key, JSON.stringify(seen));
+}
+
+function renderEssentials() {
+  const trip = cur();
+  if (!trip) return renderNoTrip();
+  const e = trip.essentials || {};
+  const contacts = trip.travelers.filter((t) => t.emergencyName || t.emergencyPhone);
+  const refs = trip.items.filter((i) => i.confirmation);
+  view.innerHTML = topbar('Essentials', '#more') + `<h1 class="large-title">Essentials</h1>
+    <p class="lede">Kept on this phone, so it works with no signal.</p>
+    <section class="card"><span class="muted">Local time</span>
+      <p style="font-size:1.6rem;font-weight:700;margin:4px 0 0">${esc(localTimeText(e.timezone))}</p></section>
+    <section class="block"><div class="section-head"><h2>Currency</h2></div><div class="card">
+      ${e.currency && e.rate ? `<p class="muted">1 ${esc(e.currency)} = ${esc(e.rate)} ${esc(e.home)}</p>
+      <label class="field">Amount in ${esc(e.currency)}<input id="conv-in" type="number" min="0" step="0.01" inputmode="decimal"></label>
+      <p style="font-size:1.4rem;font-weight:700;margin:0" id="conv-out">—</p>`
+        : '<p class="muted">Add a rate below to convert.</p>'}
+    </div></section>
+    <section class="block"><div class="section-head"><h2>Emergency contacts</h2></div>
+      ${contacts.length ? `<div class="group">${contacts.map((t) => `<a class="li" href="tel:${esc(t.emergencyPhone).replace(/\s/g, '')}">
+        <span class="grow"><b>${esc(t.name)}</b><span class="muted">${esc(t.emergencyName || 'Contact')}</span></span><b>${esc(t.emergencyPhone || '')}</b></a>`).join('')}</div>`
+        : '<p class="muted">Add emergency contacts under Accomplices.</p>'}</section>
+    <section class="block"><div class="section-head"><h2>Booking references</h2></div>
+      ${refs.length ? `<div class="group">${refs.map((i) => `<div class="kv"><span>${esc(i.title)}</span><span class="code">${esc(i.confirmation)}</span></div>`).join('')}</div>`
+        : '<p class="muted">Confirmation codes you add to bookings appear here.</p>'}</section>
+    <h2 style="margin:22px 2px 6px">Settings</h2>
+    <form id="essentials-form" class="form">
+      <label class="field">Destination time zone<input name="timezone" value="${esc(e.timezone)}" placeholder="Europe/London"></label>
+      <label class="field">Home currency code<input name="home" value="${esc(e.home)}" placeholder="MYR"></label>
+      <label class="field">Local currency code<input name="currency" value="${esc(e.currency)}" placeholder="GBP"></label>
+      <label class="field">Rate: home currency for 1 local unit<input name="rate" type="number" min="0" step="0.0001" value="${esc(e.rate)}"></label>
+      <button type="submit" class="ghost wide">Save essentials</button>
+    </form>`;
+}
+
+function renderShare() {
+  const trip = cur();
+  if (!trip) return renderNoTrip();
+  view.innerHTML = topbar('Share itinerary', '#more') + `<h1 class="large-title">Share itinerary</h1>
+    <p class="lede">Makes one HTML file for ${esc(trip.name)}. Anyone can open it in a browser: no login, no app, no editing.</p>
+    <section class="card"><p class="muted">Never included: passport numbers, emergency contacts, confirmation codes.</p></section>
+    <form id="share-form" class="form">
+      <label class="check"><input type="checkbox" name="costs"> Include costs</label>
+      <button type="submit" class="cta wide">${btnIcon('share')} Create file</button>
+    </form>`;
+}
+
+// Fills empty booking fields from an uploaded file. The user still checks and saves.
+function pdfText(buf) {
+  const s = new TextDecoder('latin1').decode(buf);
+  const out = [];
+  const re = /\(((?:\\.|[^\\)])*)\)\s*Tj/g;
+  let m;
+  while ((m = re.exec(s))) out.push(m[1].replace(/\\(.)/g, '$1'));
+  return out.join(' ');
+}
+const BOOKING_KEYS = ['type', 'title', 'date', 'time', 'place', 'confirmation', 'cost'];
+document.addEventListener('change', async (e) => {
+  const input = e.target;
+  if (input.name !== 'file' || input.form?.id !== 'item-form' || !input.files[0]) return;
+  const file = input.files[0];
+  let text = '';
+  try { text = /\.pdf$/i.test(file.name) ? pdfText(await file.arrayBuffer()) : await file.text(); } catch { text = ''; }
+  const draft = parseBookingText(text);
+  const found = BOOKING_KEYS.filter((k) => draft[k] !== undefined && draft[k] !== '');
+  if (!found.length) return toast('No details found in that file. Type them in; the file is still attached.');
+  BOOKING_KEYS.forEach((k) => {
+    const el = input.form.elements[k];
+    if (!el || draft[k] === undefined) return;
+    const empty = !el.value || (k === 'type' && el.value === 'Activity');
+    if (empty) el.value = draft[k];
+  });
+  toast(`Read ${found.length} detail${found.length === 1 ? '' : 's'} from the file. Check them, then Lock it in.`);
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'conv-in') return;
+  const ess = cur()?.essentials || {};
+  const out = document.getElementById('conv-out');
+  if (out) out.textContent = e.target.value === '' ? '—' : `${money(Number(e.target.value) * Number(ess.rate || 0))} ${ess.home || ''}`;
+});
+
+document.addEventListener('click', async (e) => {
+  if (!e.target.closest('[data-act="enable-alerts"]')) return;
+  if (!('Notification' in window)) return toast('This browser cannot show alerts. The Today list still works.');
+  const result = await Notification.requestPermission();
+  toast(result === 'granted' ? 'Alerts on. You get a nudge when something starts soon.' : 'Alerts off. The Today list still works.');
+  route();
+});
 
 // ---------- Start ----------
 const NAV_ITEMS = [
