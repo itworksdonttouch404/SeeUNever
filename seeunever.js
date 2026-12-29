@@ -1,6 +1,7 @@
 import {
-  passportStatus, dayWalkPlan, parseBackup, parseBackupV2, migrateV1,
-  tripStatus, countdownText, daysUntil, totalSpent, packingProgress,
+  passportStatus, dayWalkPlan, walkMinutes, parseBackup, parseBackupV2, migrateV1, normalizeTrip,
+  tripStatus, countdownText, daysUntil, totalSpent, expensesTotal, spendByCategory, splitBalances, settle,
+  readiness, packingProgress, PACK_CATEGORIES, EXPENSE_CATEGORIES, ME,
 } from './logic.js';
 import { loadState, saveState, clearAllState, saveFile, getFile, deleteFile } from './storage.js';
 import { ICON, typeIcon, TYPE_CLASS, SLIDES_ART } from './icons.js';
@@ -18,21 +19,26 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const uid = () => Math.random().toString(36).slice(2, 10);
 const money = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const cents = (c) => (c / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ---------- State ----------
-let state = { version: 2, activeTripId: null, trips: [] };
+let state = { version: 3, activeTripId: null, trips: [] };
 
 function initState() {
   const loaded = loadState();
   if (loaded?.state) {
+    const wasVersion = loaded.state.version;
     state = loaded.state;
+    state.trips = (state.trips || []).map(normalizeTrip);
+    if (wasVersion !== 3) { state.version = 3; persist(); }
   } else if (loaded?.legacyTrip) {
     // One-time move from the single-trip version. Nothing is lost.
-    const trip = migrateV1(loaded.legacyTrip, uid());
-    state = { version: 2, activeTripId: trip.id, trips: [trip] };
+    const trip = normalizeTrip(migrateV1(loaded.legacyTrip, uid()));
+    state = { version: 3, activeTripId: trip.id, trips: [trip] };
     persist();
   }
+  state.version = 3;
 }
 
 function persist() {
@@ -54,10 +60,21 @@ function sortedItems(trip) {
   });
 }
 
-function groupByDay(items) {
-  const days = {};
-  items.forEach((it) => { (days[it.date || 'No date'] ||= []).push(it); });
-  return days;
+function groupBy(items, key) {
+  const groups = {};
+  items.forEach((it) => { (groups[it[key] || 'No date'] ||= []).push(it); });
+  return groups;
+}
+
+const allSpent = (trip) => totalSpent(trip.items) + expensesTotal(trip.expenses);
+const people = (trip) => [ME, ...trip.travelers.map((t) => t.id)];
+const personName = (trip, id) => (id === ME ? 'You' : (trip.travelers.find((t) => t.id === id)?.name || 'Someone'));
+
+function dayTitle(trip, iso) {
+  if (iso === 'No date') return 'No date';
+  const n = daysUntil(trip.startDate, iso) + 1;
+  const weekday = new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return n >= 1 && iso <= trip.endDate ? `Day ${n} · ${weekday}` : weekday;
 }
 
 // ---------- Small UI helpers ----------
@@ -81,15 +98,31 @@ function emptyState(icon, title, body, action = '') {
   return `<div class="empty"><div class="empty-art">${icon}</div><h2>${title}</h2><p>${body}</p>${action}</div>`;
 }
 
+function renderNoTrip() {
+  view.innerHTML = `<h1 class="large-title">No trip yet</h1>` + emptyState(ICON.plane, 'Where are we disappearing to?',
+    'Plan a trip first, then everything else has a home.',
+    `<a class="cta wide" href="#new">${btnIcon('plus')} Plan your escape</a>`);
+}
+
 function statusPill(status) {
-  const map = {
-    upcoming: ['Upcoming', 'sky'],
-    active: ['In progress', 'orange'],
-    completed: ['Completed', 'navy'],
-  };
+  const map = { upcoming: ['Upcoming', 'sky'], active: ['In progress', 'orange'], completed: ['Completed', 'navy'] };
   const [label, cls] = map[status];
   return `<span class="pill ${cls}">${label}</span>`;
 }
+
+const STATUS_LABEL = {
+  ok: ['Good to go', 'sky'],
+  warn: ['Renew soon', 'orange'],
+  'expires-during-trip': ['Expires mid-trip', 'orange'],
+  expired: ['Expired', 'orange'],
+};
+
+const ITEM_STATUS = {
+  planned: { label: 'Planned', icon: '' },
+  done: { label: 'Done', icon: ICON.check },
+  skipped: { label: 'Skipped', icon: ICON.x },
+};
+const NEXT_STATUS = { planned: 'done', done: 'skipped', skipped: 'planned' };
 
 // ---------- Cover photos (optional, stored on the device) ----------
 function coverBlock(trip) {
@@ -105,80 +138,98 @@ async function hydrateCovers() {
   }
 }
 
-// ---------- Views ----------
+const thumb = (type) => `<span class="thumb ${TYPE_CLASS[type] || 'other'}">${typeIcon(type)}</span>`;
+
+// ---------- Home ----------
 function renderHome() {
   const trip = cur();
   if (!trip) {
     view.innerHTML = emptyState(ICON.plane, 'Where are we <em class="c-coral">disappearing</em> to?',
-      'Nothing planned yet.',
-      `<a class="cta" href="#new">${btnIcon('plus')} Plan your escape</a>`);
+      'Nothing planned yet.', `<a class="cta" href="#new">${btnIcon('plus')} Plan your escape</a>`);
     return;
   }
   const today = todayIso();
   const status = tripStatus(trip, today);
   const days = daysUntil(trip.startDate, trip.endDate) + 1;
-  const upcoming = sortedItems(trip).filter((it) => !it.date || it.date >= today);
-  const next = upcoming[0];
-  const spent = totalSpent(trip.items);
+  const next = sortedItems(trip).find((it) => it.status !== 'done' && (!it.date || it.date >= today));
+  const ready = readiness(trip, today);
+  const spent = allSpent(trip);
 
-  let recap = '';
+  let bottom = '';
   if (status === 'completed') {
-    recap = `<section class="recap-card">
+    const doneCount = trip.items.filter((i) => i.status === 'done').length;
+    bottom = `<section class="recap-card">
       <h2>Disappearance successfully completed</h2>
-      <p class="muted">${plural(days, 'day')} away, ${plural(trip.items.length, 'receipt')}, ${money(spent)} spent.</p>
+      <p>${plural(days, 'day')} away · ${doneCount} of ${trip.items.length} done · ${cents(spent * 100)} spent</p>
       ${trip.completedAt ? `<button class="ghost" data-act="reopen">Reopen this trip</button>` : ''}
     </section>`;
   } else if (!trip.completedAt) {
-    recap = `<button class="ghost wide" data-act="mark-complete">Mark as completed</button>`;
+    bottom = `<button class="ghost wide" data-act="mark-complete">Mark as completed</button>`;
   }
 
   view.innerHTML = `
     ${coverBlock(trip)}
-    <p class="muted">${esc(trip.name)}</p>
-    <h1 class="hero">Where are we <em class="c-coral">disappearing</em> to?</h1>
+    <h1 class="large-title">${esc(trip.name)}</h1>
     <p class="countdown">${esc(countdownText(trip, today))}</p>
+
     <div class="stats">
-      <div class="stat"><span class="ic">${ICON.calendar}</span><b>${days}</b><span>Days</span></div>
-      <div class="stat"><span class="ic">${ICON.receipt}</span><b>${trip.items.length}</b><span>Receipts</span></div>
-      <div class="stat"><span class="ic">${ICON.people}</span><b>${trip.travelers.length}</b><span>Accomplices</span></div>
+      <div class="stat"><b>${days}</b><span>Days</span></div>
+      <div class="stat"><b>${trip.items.length}</b><span>Bookings</span></div>
+      <div class="stat"><b>${trip.travelers.length}</b><span>Travellers</span></div>
     </div>
-    <h2 class="section-title">Next up</h2>
-    ${next ? `<article class="card booking">
-      ${thumb(next.type)}
-      <div class="grow">
-        <h3>${esc(next.title)}</h3>
-        <p class="muted">${esc(next.date || 'No date')} ${esc(next.time || '')}${next.place ? ' · ' + esc(next.place) : ''}</p>
+
+    <section class="block">
+      <div class="section-head"><h2>Ready to go?</h2><span class="muted">${ready.percent}%</span></div>
+      <div class="bar"><span style="width:${ready.percent}%"></span></div>
+      <div class="group">
+        ${ready.checks.map((c) => `<a class="li check-row ${c.done ? 'done' : ''}" href="${c.go}">
+          <span class="status-btn ${c.done ? 'done' : ''}">${c.done ? ICON.check : ''}</span>
+          <span class="grow">${c.label}</span>
+          ${c.done ? '' : `<span class="ic">${ICON.arrow}</span>`}
+        </a>`).join('')}
       </div>
-    </article>` : `<p class="muted">Nothing next. Enjoy the quiet.</p>`}
+    </section>
+
+    <section class="block">
+      <div class="section-head"><h2>Next up</h2></div>
+      ${next ? `<a class="card next-card" href="#plan">
+        ${thumb(next.type)}
+        <div class="grow"><b>${esc(next.title)}</b>
+        <p class="muted">${esc(next.date || 'No date')}${next.time ? ' · ' + esc(next.time) : ''}</p></div>
+        <span class="ic">${ICON.arrow}</span></a>`
+        : `<p class="muted">Nothing next. Enjoy the quiet.</p>`}
+    </section>
+
     <div class="quick">
-      <button data-act="add-receipt">${btnIcon('receipt')} Add receipt</button>
-      <button data-act="add-traveler">${btnIcon('people')} Add accomplice</button>
+      <button class="quick-btn" data-act="add-item"><span class="ic">${ICON.calendar}</span>Add to plan</button>
+      <button class="quick-btn" data-act="add-expense"><span class="ic">${ICON.wallet}</span>Add expense</button>
+      <button class="quick-btn" data-act="add-traveler"><span class="ic">${ICON.people}</span>Add traveller</button>
     </div>
-    ${recap}`;
+    ${bottom}`;
 }
 
+// ---------- Trips ----------
 function renderTrips() {
   const today = todayIso();
   const live = state.trips.filter((t) => tripStatus(t, today) !== 'completed');
   const past = state.trips.filter((t) => tripStatus(t, today) === 'completed');
-  const card = (t) => `<article class="card trip-card" data-act="open-trip" data-id="${t.id}" tabindex="0">
-      ${t.coverId ? `<span class="thumb cover-thumb" data-cover="${t.coverId}"></span>` : ''}
-      <div class="grow">
-        <h3>${esc(t.name)}</h3>
-        <p class="muted">${esc(t.startDate)} to ${esc(t.endDate)}</p>
-        <p class="muted">${esc(countdownText(t, today))}</p>
-      </div>
+  const row = (t) => `<button class="li trip-row" data-act="open-trip" data-id="${t.id}">
+      ${t.coverId ? `<span class="thumb cover-thumb" data-cover="${t.coverId}"></span>` : `<span class="thumb other">${typeIcon('Other')}</span>`}
+      <span class="grow"><b>${esc(t.name)}</b>
+      <span class="muted">${esc(t.startDate)} to ${esc(t.endDate)}</span>
+      <span class="muted">${esc(countdownText(t, today))}</span></span>
       ${statusPill(tripStatus(t, today))}
-    </article>`;
-  view.innerHTML = `<h1 class="hero">My <em class="c-coral">trips</em></h1>
-    <a class="cta" href="#new">${btnIcon('plus')} Plan your escape</a>
-    <h2 class="section-title">Upcoming disappearances</h2>
-    ${live.length ? live.map(card).join('') : `<p class="muted">No upcoming escapes. Time to plan one.</p>`}
-    ${past.length ? `<h2 class="section-title">Past escapes</h2>${past.map(card).join('')}` : ''}`;
+    </button>`;
+  view.innerHTML = `<h1 class="large-title">My trips</h1>
+    <a class="cta wide" href="#new">${btnIcon('plus')} Plan your escape</a>
+    <section class="block"><div class="section-head"><h2>Upcoming</h2></div>
+      ${live.length ? `<div class="group">${live.map(row).join('')}</div>` : `<p class="muted">No upcoming escapes. Time to plan one.</p>`}
+    </section>
+    ${past.length ? `<section class="block"><div class="section-head"><h2>Past escapes</h2></div><div class="group">${past.map(row).join('')}</div></section>` : ''}`;
 }
 
 function renderNew() {
-  view.innerHTML = `<h1 class="hero">Plan your <em class="c-coral">escape</em></h1>
+  view.innerHTML = `<h1 class="large-title">Plan your escape</h1>
     <p class="muted">Name it, pick the dates, and we'll handle the rest.</p>
     <form id="trip-form" class="form">
       <label class="field">Trip name<input name="name" required placeholder="Manchester, UK"></label>
@@ -190,45 +241,117 @@ function renderNew() {
     </form>`;
 }
 
-function renderReceipts() {
+// ---------- Plan (itinerary, bookings and walking) ----------
+function renderPlan() {
   const trip = cur();
   if (!trip) return renderNoTrip();
-  const items = sortedItems(trip);
-  const days = groupByDay(items);
-  view.innerHTML = `<h1 class="hero">Receipts of <em class="c-coral">bad financial decisions</em></h1>
-    <p class="muted">${esc(trip.name)}</p>` +
-    (items.length ? Object.keys(days).map((d) => `<section class="day">
-      <h2 class="day-label">${esc(d)}</h2>` +
-      days[d].map((it) => `<article class="card booking">
-        ${thumb(it.type)}
-        <div class="grow">
-          <h3>${esc(it.title)}</h3>
-          <p class="muted">${[it.time, it.place ? esc(it.place) : '', it.cost ? money(it.cost) : ''].filter(Boolean).map((x) => x).join(' · ')}</p>
-          ${it.confirmation ? `<details><summary>Confirmation code</summary><p class="code">${esc(it.confirmation)}</p></details>` : ''}
-          ${it.notes ? `<p>${esc(it.notes)}</p>` : ''}
-          <div class="row actions">
-            ${it.fileId ? `<button data-act="open-file" data-id="${it.id}">Open file</button>` : ''}
-            <button data-act="edit-item" data-id="${it.id}">Edit</button>
-            <button data-act="del-item" data-id="${it.id}" class="danger">Delete</button>
-          </div>
-        </div>
-      </article>`).join('') + `</section>`).join('')
-      : emptyState(ICON.receipt, 'Your wallet is safe. For now.', 'No receipts yet. Tap + to add a flight, hotel or ticket.'));
+  const byDay = groupBy(sortedItems(trip), 'date');
+  const days = Object.keys(byDay);
+  const doneCount = trip.items.filter((i) => i.status === 'done').length;
+  view.innerHTML = `<h1 class="large-title">Plan</h1>
+    <p class="muted">${esc(trip.name)} · ${doneCount} of ${trip.items.length} done · walk limit ${trip.walkLimitMeters} m</p>` +
+    (days.length ? days.map((d) => {
+      const items = byDay[d];
+      const plan = dayWalkPlan(items, trip.walkLimitMeters);
+      return `<section class="block">
+        <div class="section-head"><h2>${esc(dayTitle(trip, d))}</h2>
+          <span class="muted">${Math.round(plan.totalMeters)} m · ${Math.round(walkMinutes(plan.totalMeters))} min walking</span></div>
+        <div class="group">` + items.map((it, i) => {
+          const st = ITEM_STATUS[it.status] || ITEM_STATUS.planned;
+          const sub = [it.place].filter(Boolean).map(esc).join(' · ');
+          const walk = it.walkToNextMeters || 0;
+          const note = i < items.length - 1 && walk > 0 ? `<p class="walk-note">
+              Walk ${Math.round(walkMinutes(walk))} min (${walk} m) to the next stop
+              ${plan.overLimit.includes(i) ? '<span class="pill orange">Too far, take a taxi</span>' : ''}
+              ${plan.restAfter.includes(i) ? '<span class="pill sky">Rest stop suggested</span>' : ''}</p>` : '';
+          return `<div class="li-wrap ${it.status}">
+            <div class="li">
+              <button class="status-btn ${it.status}" data-act="cycle-status" data-id="${it.id}" aria-label="${st.label}. Tap to change">${st.icon}</button>
+              <button class="li-main" data-act="edit-item" data-id="${it.id}">
+                <span class="li-time">${esc(it.time || '—')}</span>
+                <span class="grow"><b>${esc(it.title)}</b>${sub ? `<span class="muted">${sub}</span>` : ''}</span>
+                ${thumb(it.type)}
+              </button>
+            </div>${note}</div>`;
+        }).join('') + `</div></section>`;
+    }).join('')
+    : emptyState(ICON.calendar, 'Nothing on the plan yet', 'Add a flight, a hotel or an activity. Tap + to start.'));
+}
+
+// ---------- Money ----------
+function renderMoney() {
+  const trip = cur();
+  if (!trip) return renderNoTrip();
+  const spent = allSpent(trip);
+  const budget = trip.budget;
+  const left = budget !== null ? budget - spent : null;
+  const pct = budget ? Math.min(100, Math.round((spent / budget) * 100)) : 0;
+  const verdict = left === null ? 'Set a budget to see how much you can still spend.'
+    : left >= 0 ? `${money(left)} left to spend.` : `Over by ${money(-left)}.`;
+  const cats = spendByCategory(trip.items, trip.expenses);
+  const byDate = groupBy([...trip.expenses].sort((a, b) => (b.date || '').localeCompare(a.date || '')), 'date');
+  const bal = splitBalances(trip.expenses, people(trip));
+  const plan = settle(bal);
+
+  view.innerHTML = `<h1 class="large-title">Money</h1>
+    <section class="block">
+      <div class="stats single"><div class="stat big"><b>${money(spent)}</b><span>Spent so far</span></div></div>
+      <form id="budget-form" class="form">
+        <label class="field">Budget for this trip<input name="budget" type="number" min="0" step="1" value="${budget ?? ''}" placeholder="e.g. 3000"></label>
+        <button type="submit" class="ghost wide">Save budget</button>
+      </form>
+      ${budget ? `<div class="bar ${left < 0 ? 'over' : ''}"><span style="width:${pct}%"></span></div>` : ''}
+      <p class="muted">${verdict}</p>
+    </section>
+
+    ${cats.length ? `<section class="block"><div class="section-head"><h2>Where it went</h2></div>
+      <div class="group">${cats.map((c) => `<div class="li"><span class="grow">${esc(c.label)}</span><b>${money(c.total)}</b></div>`).join('')}</div>
+    </section>` : ''}
+
+    <section class="block"><div class="section-head"><h2>Who owes whom</h2></div>
+      ${trip.expenses.length === 0 ? '<p class="muted">Add an expense and split it. Balances appear here.</p>'
+        : plan.length === 0 ? '<p class="muted">Everyone is square.</p>'
+        : `<div class="group">${plan.map((p) => `<div class="li"><span class="grow">${esc(personName(trip, p.from))} owes ${esc(personName(trip, p.to))}</span><b>${cents(p.cents)}</b></div>`).join('')}</div>`}
+    </section>
+
+    <section class="block"><div class="section-head"><h2>Expenses</h2></div>
+      ${trip.expenses.length === 0 ? '<p class="muted">No expenses yet. Tap + to add one.</p>' :
+        Object.keys(byDate).map((d) => `<p class="day-label">${esc(d)}</p><div class="group">` +
+          byDate[d].map((e) => `<button class="li" data-act="edit-expense" data-id="${e.id}">
+            <span class="grow"><b>${esc(e.title)}</b><span class="muted">${esc(e.category)} · paid by ${esc(personName(trip, e.payer))}</span></span>
+            <b>${money(e.amount)}</b></button>`).join('') + `</div>`).join('')}
+    </section>`;
+}
+
+// ---------- More: accomplices, packing, control room ----------
+function renderMore() {
+  const trip = cur();
+  const packing = trip ? packingProgress(trip.packing) : null;
+  const link = (href, icon, label, sub) => `<a class="li" href="${href}">
+    <span class="ic">${icon}</span><span class="grow"><b>${label}</b><span class="muted">${sub}</span></span>
+    <span class="ic">${ICON.arrow}</span></a>`;
+  view.innerHTML = `<h1 class="large-title">More</h1>
+    <div class="group">
+      ${link('#trips', ICON.trips, 'My trips', 'Every escape you have planned')}
+      ${link('#crew', ICON.people, 'Accomplices', trip ? `${plural(trip.travelers.length, 'person')}, passports and emergency contacts` : 'Who is coming along')}
+      ${link('#packing', ICON.bag, 'Things you better not forget', packing ? `${packing.done} of ${packing.total} packed` : 'Packing checklist')}
+      ${link('#settings', ICON.gear, 'Control room', 'Trip settings, backups and reset')}
+    </div>`;
 }
 
 function renderCrew() {
   const trip = cur();
   if (!trip) return renderNoTrip();
-  view.innerHTML = `<h1 class="hero">Your <em class="c-sage">accomplices</em></h1>
-    <p class="muted">Who's coming along for the chaos?</p>` +
+  view.innerHTML = `<h1 class="large-title">Accomplices</h1>
+    <p class="muted">Who's coming along, and who to call if things go sideways.</p>` +
     (trip.travelers.length ? trip.travelers.map((t) => {
       const [label, cls] = t.passportExpiry
         ? STATUS_LABEL[passportStatus(t.passportExpiry, trip.endDate, todayIso())]
         : ['Passport date missing', 'orange'];
       return `<article class="card">
         <div class="row"><h3>${esc(t.name)}</h3><span class="pill ${cls}">${label}</span></div>
-        <p class="muted">Nationality: ${esc(t.nationality || '-')} · Passport: ${esc(t.passportNo || '-')}</p>
-        <p class="muted">Expiry: ${esc(t.passportExpiry || '-')}</p>
+        <p class="muted">${[t.nationality, t.passportNo ? 'Passport ' + t.passportNo : '', t.passportExpiry ? 'expires ' + t.passportExpiry : ''].filter(Boolean).map(esc).join(' · ') || 'No passport details yet'}</p>
+        ${t.emergencyName || t.emergencyPhone ? `<p class="muted">Emergency: ${[t.emergencyName, t.emergencyPhone].filter(Boolean).map(esc).join(' · ')}</p>` : '<p class="muted">No emergency contact yet</p>'}
         <div class="row actions"><button data-act="edit-traveler" data-id="${t.id}">Edit</button>
         <button data-act="del-traveler" data-id="${t.id}" class="danger">Remove</button></div>
       </article>`;
@@ -236,88 +359,28 @@ function renderCrew() {
     + `<button class="ghost wide" data-act="add-traveler">${btnIcon('plus')} Add an accomplice</button>`;
 }
 
-const STATUS_LABEL = {
-  ok: ['Good to go', 'sky'],
-  warn: ['Renew soon-ish', 'orange'],
-  'expires-during-trip': ['Expires mid-escape', 'orange'],
-  expired: ['Expired. Oops.', 'orange'],
-};
-
-function renderSteps() {
-  const trip = cur();
-  if (!trip) return renderNoTrip();
-  const byDay = groupByDay(sortedItems(trip));
-  const days = Object.keys(byDay);
-  view.innerHTML = `<h1 class="hero">Walk-o-<em class="c-lilac">meter</em></h1>
-    <p class="muted">Max walk between stops: ${trip.walkLimitMeters} m.</p>` +
-    (days.length ? days.map((d, di) => {
-      const items = byDay[d];
-      const plan = dayWalkPlan(items, trip.walkLimitMeters);
-      return `<section class="day"><h2 class="day-label">Day ${String(di + 1).padStart(2, '0')} · ${esc(d)}</h2>
-        <p class="muted">Total walking: ${Math.round(plan.totalMeters)} m</p>` +
-        items.map((it, i) => `<div class="stop">
-          <span>${esc(it.time || '--:--')} · ${esc(it.title)}</span>
-          ${plan.overLimit.includes(i) ? '<span class="pill orange">Too far, bestie</span>' : ''}
-          ${plan.restAfter.includes(i) ? '<span class="pill sky">Sit-down break</span>' : ''}
-        </div>`).join('') + `</section>`;
-    }).join('') : emptyState(ICON.steps, 'No steps yet', 'Add bookings to see walking totals per day.'));
-}
-
-function renderBudget() {
-  const trip = cur();
-  if (!trip) return renderNoTrip();
-  const spent = totalSpent(trip.items);
-  const budget = trip.budget;
-  let verdict = 'Set a budget to see how much damage you can afford.';
-  let pct = 0;
-  if (budget) {
-    pct = Math.min(100, Math.round((spent / budget) * 100));
-    verdict = spent <= budget
-      ? `${money(budget - spent)} left to spend.`
-      : `Over by ${money(spent - budget)}.`;
-  }
-  view.innerHTML = `<h1 class="hero"><span class="ic">${ICON.wallet}</span> Damage <em class="c-coral">control</em></h1>
-    <div class="stats single">
-      <div class="stat big"><b>${money(spent)}</b><span>Spent so far</span></div>
-    </div>
-    <form id="budget-form" class="form">
-      <label class="field">Budget for this trip<input name="budget" type="number" min="0" step="1" value="${budget ?? ''}" placeholder="e.g. 3000"></label>
-      <button type="submit" class="ghost wide">Save budget</button>
-    </form>
-    ${budget ? `<div class="bar${spent > budget ? ' over' : ''}"><span style="width:${pct}%"></span></div><p class="muted">${verdict}</p>` : `<p class="muted">${verdict}</p>`}
-    <h2 class="section-title">Where it went</h2>
-    ${trip.items.filter((it) => it.cost).length ? sortedItems(trip).filter((it) => it.cost).map((it) => `<div class="stop">
-      <span>${esc(it.title)}</span><span>${money(it.cost)}</span></div>`).join('')
-      : `<p class="muted">No costs yet. Add a receipt with an amount.</p>`}`;
-}
-
 function renderPacking() {
   const trip = cur();
   if (!trip) return renderNoTrip();
   const { done, total } = packingProgress(trip.packing);
-  view.innerHTML = `<h1 class="hero">Things you better <em class="c-sky">not forget</em></h1>
+  const groups = groupBy(trip.packing, 'category');
+  view.innerHTML = `<h1 class="large-title">Things you better not forget</h1>
     <p class="muted">${done} of ${total} packed</p>
-    <form id="packing-form" class="row inline">
-      <input name="text" required placeholder="Passport, obviously">
-      <button type="submit" class="primary">Add</button>
+    <form id="packing-form" class="form">
+      <div class="row inline">
+        <input name="text" required placeholder="Passport, obviously" aria-label="Item">
+        <select name="category" aria-label="Category">${PACK_CATEGORIES.map((c) => `<option>${c}</option>`).join('')}</select>
+        <button type="submit" class="primary">Add</button>
+      </div>
     </form>` +
-    (trip.packing.length ? trip.packing.map((p) => `<div class="pack ${p.done ? 'done' : ''}">
-        <button class="check" data-act="pack-toggle" data-id="${p.id}" aria-pressed="${p.done}">${p.done ? ICON.check : ''}</button>
-        <span class="grow">${esc(p.text)}</span>
-        <button class="icon-btn" data-act="pack-del" data-id="${p.id}" aria-label="Remove">${ICON.trash}</button>
-      </div>`).join('')
+    (trip.packing.length ? Object.keys(groups).map((cat) => `<section class="block">
+      <div class="section-head"><h2>${esc(cat)}</h2><span class="muted">${packingProgress(groups[cat]).done} of ${groups[cat].length}</span></div>
+      <div class="group">` + groups[cat].map((p) => `<div class="li pack ${p.done ? 'done' : ''}">
+          <button class="status-btn ${p.done ? 'done' : ''}" data-act="pack-toggle" data-id="${p.id}" aria-pressed="${p.done}" aria-label="Packed">${p.done ? ICON.check : ''}</button>
+          <span class="grow">${esc(p.text)}</span>
+          <button class="icon-btn" data-act="pack-del" data-id="${p.id}" aria-label="Remove">${ICON.trash}</button>
+        </div>`).join('') + `</div></section>`).join('')
       : emptyState(ICON.bag, 'Empty bag', 'Add what you must not forget.'));
-}
-
-function renderMore() {
-  const link = (href, icon, label, sub) => `<a class="menu-row" href="${href}">
-    <span class="ic">${icon}</span><span class="grow"><b>${label}</b><span class="muted">${sub}</span></span>
-    <span class="ic">${ICON.arrow}</span></a>`;
-  view.innerHTML = `<h1 class="hero">More <em class="c-coral">stuff</em></h1>` +
-    link('#trips', ICON.trips, 'My trips', 'Every escape you have planned') +
-    link('#crew', ICON.people, 'Accomplices', 'Who is coming along') +
-    link('#packing', ICON.bag, 'Things you better not forget', 'Packing checklist') +
-    link('#settings', ICON.gear, 'Control room', 'Settings, backups and reset');
 }
 
 function renderSettings() {
@@ -333,41 +396,57 @@ function renderSettings() {
       <button type="submit" class="ghost wide">Lock it in</button>
     </form>
     <button class="ghost wide danger" data-act="delete-trip">Delete this trip</button>` : '';
-  view.innerHTML = `<h1 class="hero">Control <em class="c-coral">room</em></h1>
+  view.innerHTML = `<h1 class="large-title">Control room</h1>
     ${tripForm}
     <h2>Safety net</h2>
-    <p class="muted">Your data lives on this phone only. Export a backup so one dropped phone doesn't ruin the trip.</p>
+    <p class="muted">Your data lives on this phone only. Export a backup so one dropped phone doesn't ruin the trip. Photos and attached files are not in the backup.</p>
     <button class="ghost wide" data-act="export">Export backup</button>
     <label class="field">Import a backup
       <input id="import" type="file" accept="application/json,.json"></label>
     <h2>Danger zone</h2>
-    <button class="ghost wide danger" data-act="wipe">Wipe everything (dramatic)</button>`;
+    <button class="ghost wide danger" data-act="wipe">Wipe everything</button>`;
 }
 
-function renderNoTrip() {
-  view.innerHTML = emptyState(ICON.plane, 'No trip selected', 'Plan an escape or open one from My trips.',
-    `<a class="cta" href="#new">${btnIcon('plus')} Plan your escape</a>`);
-}
-
-// ---------- Components ----------
-function thumb(type) {
-  return `<span class="thumb ${TYPE_CLASS[type] || 'other'}">${typeIcon(type)}</span>`;
-}
-
-function itemForm(item = {}) {
-  return `<h2>${item.id ? 'Tweak this receipt' : 'Add a receipt'}</h2>
+// ---------- Forms (sheets) ----------
+function itemForm(it = {}) {
+  return `<h2>${it.id ? 'Edit booking' : 'Add to the plan'}</h2>
   <form id="item-form" class="form">
-    <label class="field">Type<select name="type">${TYPES.map((t) => `<option ${item.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-    <label class="field">Title<input name="title" required value="${esc(item.title)}"></label>
-    <label class="field">Date<input name="date" type="date" value="${esc(item.date)}"></label>
-    <label class="field">Time<input name="time" type="time" value="${esc(item.time)}"></label>
-    <label class="field">Place<input name="place" value="${esc(item.place)}"></label>
-    <label class="field">Cost<input name="cost" type="number" min="0" step="0.01" value="${item.cost ?? ''}"></label>
-    <label class="field">Confirmation code<input name="confirmation" value="${esc(item.confirmation)}"></label>
-    <label class="field">Notes<textarea name="notes">${esc(item.notes)}</textarea></label>
-    <label class="field">Walk to next stop (metres, optional)<input name="walkToNextMeters" type="number" min="0" value="${esc(item.walkToNextMeters ?? '')}"></label>
-    <label class="field">Attach receipt or ticket (PDF or photo)<input name="file" type="file" accept="application/pdf,image/*"></label>
-    <div class="row actions"><button type="button" class="ghost" data-cancel>Not yet</button><button type="submit" class="primary">Lock it in</button></div>
+    <label class="field">Type<select name="type">${TYPES.map((t) => `<option ${(it.type || 'Activity') === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label class="field">What is it<input name="title" required value="${esc(it.title)}" placeholder="Hotel in Manchester"></label>
+    <label class="field">Date<input name="date" type="date" value="${esc(it.date)}"></label>
+    <label class="field">Time<input name="time" type="time" value="${esc(it.time)}"></label>
+    <label class="field">Place<input name="place" value="${esc(it.place)}"></label>
+    <label class="field">Confirmation code<input name="confirmation" value="${esc(it.confirmation)}"></label>
+    <label class="field">Cost<input name="cost" type="number" min="0" step="0.01" value="${it.cost ?? ''}"></label>
+    <label class="field">Walk to the next stop (metres)<input name="walkToNextMeters" type="number" min="0" step="10" value="${it.walkToNextMeters ?? ''}"></label>
+    <label class="field">Notes<textarea name="notes">${esc(it.notes)}</textarea></label>
+    <label class="field">Attach a file (PDF or photo)<input name="file" type="file" accept="application/pdf,image/*"></label>
+    ${it.fileName ? `<p class="muted">Current file: ${esc(it.fileName)}</p>` : ''}
+    <div class="row actions">
+      <button type="button" class="ghost" data-cancel>Not yet</button>
+      <button type="submit" class="primary">Lock it in</button>
+    </div>
+    ${it.id ? `<button type="button" class="ghost wide danger" data-act="del-item" data-id="${it.id}">Delete booking</button>` : ''}
+  </form>`;
+}
+
+function expenseForm(trip, e = {}) {
+  const ppl = people(trip);
+  const split = e.split && e.split.length ? e.split : ppl;
+  return `<h2>${e.id ? 'Edit expense' : 'Add an expense'}</h2>
+  <form id="expense-form" class="form">
+    <label class="field">What for<input name="title" required value="${esc(e.title)}" placeholder="Dinner by the river"></label>
+    <label class="field">Amount<input name="amount" type="number" min="0" step="0.01" required value="${e.amount ?? ''}"></label>
+    <label class="field">Category<select name="category">${EXPENSE_CATEGORIES.map((c) => `<option ${e.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label class="field">Date<input name="date" type="date" value="${esc(e.date || todayIso())}"></label>
+    <label class="field">Paid by<select name="payer">${ppl.map((p) => `<option value="${p}" ${(e.payer || ME) === p ? 'selected' : ''}>${esc(personName(trip, p))}</option>`).join('')}</select></label>
+    <fieldset class="field"><legend>Split between</legend>
+      ${ppl.map((p) => `<label class="check"><input type="checkbox" name="split" value="${p}" ${split.includes(p) ? 'checked' : ''}> ${esc(personName(trip, p))}</label>`).join('')}
+    </fieldset>
+    <div class="row actions">
+      <button type="button" class="ghost" data-cancel>Not yet</button>
+      <button type="submit" class="primary">Lock it in</button>
+    </div>
   </form>`;
 }
 
@@ -378,25 +457,25 @@ function travelerForm(t = {}) {
     <label class="field">Nationality<input name="nationality" value="${esc(t.nationality)}"></label>
     <label class="field">Passport number<input name="passportNo" value="${esc(t.passportNo)}"></label>
     <label class="field">Passport expiry<input name="passportExpiry" type="date" value="${esc(t.passportExpiry)}"></label>
+    <label class="field">Emergency contact name<input name="emergencyName" value="${esc(t.emergencyName)}"></label>
+    <label class="field">Emergency contact phone<input name="emergencyPhone" type="tel" value="${esc(t.emergencyPhone)}"></label>
     <div class="row actions"><button type="button" class="ghost" data-cancel>Not yet</button><button type="submit" class="primary">Lock it in</button></div>
   </form>`;
 }
 
 // ---------- Routing and rendering ----------
 const views = {
-  home: renderHome, trips: renderTrips, new: renderNew, receipts: renderReceipts,
-  crew: renderCrew, steps: renderSteps, budget: renderBudget, packing: renderPacking,
-  more: renderMore, settings: renderSettings,
+  home: renderHome, trips: renderTrips, new: renderNew, plan: renderPlan, money: renderMoney,
+  more: renderMore, crew: renderCrew, packing: renderPacking, settings: renderSettings,
 };
-const NAV_FOR = { home: 'home', receipts: 'receipts', steps: 'steps', budget: 'budget', more: 'more', trips: 'more', crew: 'more', packing: 'more', settings: 'more', new: 'home' };
-const FAB_FOR = { receipts: 'add-receipt', crew: 'add-traveler' };
+const NAV_FOR = { home: 'home', trips: 'trips', new: 'trips', plan: 'plan', money: 'money', more: 'more', crew: 'more', packing: 'more', settings: 'more' };
+const FAB_FOR = { plan: 'add-item', money: 'add-expense', crew: 'add-traveler' };
 
 function route() {
   const name = (location.hash || '#home').slice(1);
   const key = views[name] ? name : 'home';
   views[key]();
-  const navKey = NAV_FOR[key];
-  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.view === navKey));
+  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.view === NAV_FOR[key]));
   fab.hidden = !FAB_FOR[key];
   fab.dataset.act = FAB_FOR[key] || '';
   window.scrollTo(0, 0);
@@ -405,7 +484,9 @@ function route() {
 
 // ---------- Events ----------
 fab.addEventListener('click', () => {
-  if (fab.dataset.act === 'add-traveler') openSheet(travelerForm());
+  const act = fab.dataset.act;
+  if (act === 'add-traveler') openSheet(travelerForm());
+  else if (act === 'add-expense') openSheet(expenseForm(cur()));
   else openSheet(itemForm());
 });
 
@@ -415,31 +496,43 @@ sheet.addEventListener('click', (e) => {
 
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el || sheet.contains(el)) return;
+  if (!el) return;
   const act = el.dataset.act;
   const id = el.dataset.id;
   const trip = cur();
 
   if (act === 'open-trip') {
     setCurrent(id); location.hash = '#home';
-  } else if (act === 'add-receipt') {
+  } else if (act === 'add-item') {
+    if (!trip) return toast('Plan a trip first.');
     openSheet(itemForm());
+  } else if (act === 'add-expense') {
+    if (!trip) return toast('Plan a trip first.');
+    openSheet(expenseForm(trip));
   } else if (act === 'add-traveler') {
+    if (!trip) return toast('Plan a trip first.');
     openSheet(travelerForm());
   } else if (act === 'edit-item') {
     openSheet(itemForm(trip.items.find((x) => x.id === id)));
     sheet.querySelector('form').dataset.id = id;
+  } else if (act === 'cycle-status') {
+    const it = trip.items.find((x) => x.id === id);
+    it.status = NEXT_STATUS[it.status || 'planned'];
+    persist(); route();
   } else if (act === 'del-item') {
-    if (!confirm('Delete this receipt? No take-backs.')) return;
+    if (!confirm('Delete this booking? No take-backs.')) return;
     const it = trip.items.find((x) => x.id === id);
     if (it?.fileId) await deleteFile(it.fileId).catch(() => {});
     trip.items = trip.items.filter((x) => x.id !== id);
-    persist(); route();
+    persist(); closeSheet(); route();
   } else if (act === 'open-file') {
     const it = trip.items.find((x) => x.id === id);
     const rec = await getFile(it.fileId).catch(() => null);
     if (!rec) return toast('That file went missing. Re-attach it.');
     window.open(URL.createObjectURL(rec.blob), '_blank');
+  } else if (act === 'edit-expense') {
+    openSheet(expenseForm(trip, trip.expenses.find((x) => x.id === id)));
+    sheet.querySelector('form').dataset.id = id;
   } else if (act === 'edit-traveler') {
     const t = trip.travelers.find((x) => x.id === id);
     openSheet(travelerForm(t));
@@ -447,6 +540,7 @@ document.addEventListener('click', async (e) => {
   } else if (act === 'del-traveler') {
     if (!confirm('Remove this accomplice?')) return;
     trip.travelers = trip.travelers.filter((x) => x.id !== id);
+    trip.expenses.forEach((x) => { x.split = (x.split || []).filter((p) => p !== id); if (x.payer === id) x.payer = ME; });
     persist(); route();
   } else if (act === 'pack-toggle') {
     const p = trip.packing.find((x) => x.id === id);
@@ -459,27 +553,28 @@ document.addEventListener('click', async (e) => {
   } else if (act === 'reopen') {
     trip.completedAt = null; persist(); route();
   } else if (act === 'delete-trip') {
-    if (!confirm(`Delete "${trip.name}" and all its receipts? No take-backs.`)) return;
+    if (!confirm(`Delete "${trip.name}" and all its bookings and expenses? No take-backs.`)) return;
     if (trip.coverId) await deleteFile(trip.coverId).catch(() => {});
     state.trips = state.trips.filter((t) => t.id !== trip.id);
     state.activeTripId = state.trips[0]?.id || null;
     persist(); location.hash = '#home'; route();
   } else if (act === 'export') {
-    const blob = new Blob([JSON.stringify({ version: 2, trips: state.trips }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ version: 3, trips: state.trips }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `seeunever-backup-${todayIso()}.json`;
     a.click();
   } else if (act === 'wipe') {
-    if (!confirm('Wipe everything on this phone? Export a backup first.')) return;
-    clearAllState(); state = { version: 2, activeTripId: null, trips: [] }; persist();
+    if (!confirm('Wipe every trip on this phone? This cannot be undone.')) return;
+    clearAllState();
+    state = { version: 3, activeTripId: null, trips: [] };
     location.hash = '#home'; route(); toast('Fresh start. Nothing planned yet.');
   }
 });
 
 document.addEventListener('submit', async (e) => {
   const f = e.target;
-  if (!['trip-form', 'settings-form', 'budget-form', 'packing-form', 'item-form', 'traveler-form'].includes(f.id)) return;
+  if (!['trip-form', 'settings-form', 'budget-form', 'packing-form', 'item-form', 'expense-form', 'traveler-form'].includes(f.id)) return;
   e.preventDefault();
   const data = Object.fromEntries(new FormData(f).entries());
 
@@ -487,18 +582,17 @@ document.addEventListener('submit', async (e) => {
     if (!data.startDate || !data.endDate || data.endDate < data.startDate) {
       return toast('Check the dates. Back home must be on or after leaving.');
     }
-    const trip = {
+    const trip = normalizeTrip({
       id: uid(), name: data.name, startDate: data.startDate, endDate: data.endDate,
-      walkLimitMeters: Number(data.walkLimitMeters) || 400, budget: null, completedAt: null,
-      travelers: [], items: [], packing: [], coverId: null,
-    };
+      walkLimitMeters: Number(data.walkLimitMeters) || 400,
+    });
     const cover = f.querySelector('input[name=cover]').files[0];
     if (cover) {
       trip.coverId = trip.id + '-cover';
       try { await saveFile(trip.coverId, cover, cover.name); } catch { trip.coverId = null; toast('Could not store the cover photo.'); }
     }
     state.trips.push(trip); state.activeTripId = trip.id; persist();
-    location.hash = '#home'; route(); toast('Escape planned. Now add the receipts.');
+    location.hash = '#home'; route(); toast('Escape planned. Now add the plan.');
     return;
   }
   if (f.id === 'settings-form') {
@@ -529,30 +623,48 @@ document.addEventListener('submit', async (e) => {
   }
   if (f.id === 'packing-form') {
     const trip = cur();
-    trip.packing.push({ id: uid(), text: data.text.trim(), done: false });
+    trip.packing.push({ id: uid(), text: data.text.trim(), done: false, category: data.category || 'Other' });
     persist(); route();
+    return;
+  }
+  if (f.id === 'expense-form') {
+    const trip = cur();
+    const ppl = people(trip);
+    const split = [...f.querySelectorAll('input[name=split]:checked')].map((c) => c.value).filter((p) => ppl.includes(p));
+    const expense = {
+      id: f.dataset.id || uid(), title: data.title.trim(), amount: Math.max(0, Number(data.amount) || 0),
+      category: data.category, date: data.date || todayIso(),
+      payer: ppl.includes(data.payer) ? data.payer : ME,
+      split: split.length ? split : ppl,
+    };
+    const i = trip.expenses.findIndex((x) => x.id === expense.id);
+    if (i >= 0) trip.expenses[i] = expense; else trip.expenses.push(expense);
+    persist(); closeSheet(); route(); toast('Expense saved.');
     return;
   }
   if (f.id === 'traveler-form') {
     const trip = cur();
-    const t = { id: f.dataset.id || uid(), name: data.name, nationality: data.nationality, passportNo: data.passportNo, passportExpiry: data.passportExpiry };
+    const t = {
+      id: f.dataset.id || uid(), name: data.name, nationality: data.nationality, passportNo: data.passportNo,
+      passportExpiry: data.passportExpiry, emergencyName: data.emergencyName || '', emergencyPhone: data.emergencyPhone || '',
+    };
     const i = trip.travelers.findIndex((x) => x.id === t.id);
     if (i >= 0) trip.travelers[i] = t; else trip.travelers.push(t);
     persist(); closeSheet(); route();
     return;
   }
-  // Receipt (booking) form
+  // Booking form
   const trip = cur();
   const file = f.querySelector('input[name=file]').files[0];
+  const old = trip.items.find((x) => x.id === f.dataset.id);
   const item = {
     id: f.dataset.id || uid(), type: data.type, title: data.title, date: data.date, time: data.time,
     place: data.place, confirmation: data.confirmation, notes: data.notes,
+    status: old?.status || 'planned',
     cost: data.cost === '' ? 0 : Number(data.cost),
     walkToNextMeters: data.walkToNextMeters === '' ? 0 : Number(data.walkToNextMeters),
+    fileId: old?.fileId || null, fileName: old?.fileName || null,
   };
-  const old = trip.items.find((x) => x.id === item.id);
-  item.fileId = old?.fileId || null;
-  item.fileName = old?.fileName || null;
   if (file) {
     item.fileId = item.id + '-file';
     item.fileName = file.name;
@@ -563,8 +675,6 @@ document.addEventListener('submit', async (e) => {
   persist(); closeSheet(); route();
 });
 
-// Packing add form and budget form are on-page, so keep their submit handler above.
-
 document.addEventListener('change', async (e) => {
   if (e.target.id !== 'import') return;
   const file = e.target.files[0];
@@ -573,13 +683,14 @@ document.addEventListener('change', async (e) => {
   const v2 = parseBackupV2(text);
   if (v2.ok) {
     if (!confirm('Replace all trips on this phone with this backup?')) return;
-    state = { version: 2, activeTripId: v2.data.trips[0]?.id || null, trips: v2.data.trips };
-    persist(); route(); return toast('Backup imported.');
+    const trips = v2.data.trips.map(normalizeTrip);
+    state = { version: 3, activeTripId: trips[0]?.id || null, trips };
+    persist(); location.hash = '#home'; route(); return toast('Backup imported.');
   }
   const v1 = parseBackup(text);
   if (!v1.ok) return toast(v2.error || v1.error);
   if (!confirm('Add this single trip from an older backup?')) return;
-  const trip = migrateV1(v1.data.trip, uid());
+  const trip = normalizeTrip(migrateV1(v1.data.trip, uid()));
   state.trips.push(trip); state.activeTripId = trip.id;
   persist(); route(); toast('Backup imported.');
 });
@@ -597,7 +708,7 @@ function showOnboarding() {
     const last = i === SLIDES_ART.length - 1;
     el.innerHTML = `<div class="onb-top">${last ? '' : '<button data-skip>Skip</button>'}</div>
       <div class="onb-art"><div class="onb-card ${s.cls}">${s.svg}</div></div>
-      <div class="onb-text"><h1 class="hero">${s.title}</h1><p>${s.body}</p></div>
+      <div class="onb-text"><h1 class="large-title">${s.title}</h1><p>${s.body}</p></div>
       <div class="onb-foot"><div class="dots">${SLIDES_ART.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
         ${last ? '<button class="cta" data-next>Let\'s disappear</button>' : '<button class="round-btn" data-next aria-label="Next">' + ICON.arrow + '</button>'}
       </div>`;
@@ -614,10 +725,10 @@ function showOnboarding() {
 
 // ---------- Start ----------
 const NAV_ITEMS = [
-  ['home', 'Home', ICON.home], ['receipts', 'Receipts', ICON.receipt], ['steps', 'Steps', ICON.steps],
-  ['budget', 'Budget', ICON.wallet], ['more', 'More', ICON.more],
+  ['home', 'Home', ICON.home], ['trips', 'Trips', ICON.trips], ['plan', 'Plan', ICON.calendar],
+  ['money', 'Money', ICON.wallet], ['more', 'More', ICON.more],
 ];
-const HREF = { home: '#home', receipts: '#receipts', steps: '#steps', budget: '#budget', more: '#more' };
+const HREF = { home: '#home', trips: '#trips', plan: '#plan', money: '#money', more: '#more' };
 nav.innerHTML = NAV_ITEMS.map(([key, label, icon]) =>
   `<a href="${HREF[key]}" data-view="${key}"><span class="ic">${icon}</span><span>${label}</span></a>`).join('');
 

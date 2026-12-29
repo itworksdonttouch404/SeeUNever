@@ -2,5 +2,7 @@
   "name": "family-trip-planner",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test test/logic.test.js" }
+  "scripts": {
+    "test": "node --test test/logic.test.js test/v3.test.js"
+  }
 }
