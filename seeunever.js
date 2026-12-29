@@ -1,11 +1,15 @@
 import {
-  passportStatus, dayWalkPlan, walkMinutes, parseBackup, parseBackupV2, migrateV1, normalizeTrip,
+  passportStatus, dayWalkPlan, walkMinutes, parseBackup, parseBackupV2, migrateV1, normalizeTrip as baseNormalize,
   tripStatus, countdownText, daysUntil, totalSpent, expensesTotal, spendByCategory, splitBalances, settle,
   readiness, packingProgress, PACK_CATEGORIES, EXPENSE_CATEGORIES, ME,
   remindersFor, todaysItems, parseBookingText, buildShareHtml,
 } from './logic.js';
 import { loadState, saveState, clearAllState, saveFile, getFile, deleteFile } from './storage.js';
 import { ICON, typeIcon, TYPE_CLASS, SLIDES_ART } from './icons.js';
+import {
+  ME as LEDGER_ME, upgradeTrip, peopleOf, summary, buildExpense, findDuplicate, recordReimbursement,
+  parseItemLines, parseSplitLines, parseReceiptText, toCents, fmt, PAY_METHODS,
+} from './ledger.js';
 
 const view = document.getElementById('view');
 const sheet = document.getElementById('sheet');
@@ -16,6 +20,7 @@ const TYPES = ['Flight', 'Hotel', 'Transport', 'Activity', 'Restaurant', 'Other'
 const ONBOARD_KEY = 'seeunever.onboarded';
 const TILE_TONES = ['t-sky', 't-sage', 't-peach', 't-lilac'];
 
+const normalizeTrip = (t) => upgradeTrip(baseNormalize(t));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -72,7 +77,7 @@ function groupBy(items, key) {
   return groups;
 }
 
-const allSpent = (trip) => totalSpent(trip.items) + expensesTotal(trip.expenses);
+const allSpent = (trip) => summary(trip).totalBase / 100;
 const people = (trip) => [ME, ...trip.travelers.map((t) => t.id)];
 const personName = (trip, id) => (id === ME ? 'You' : (trip.travelers.find((t) => t.id === id)?.name || 'Someone'));
 
@@ -361,53 +366,6 @@ function renderItem(id) {
     </div></div>`;
 }
 
-// ---------- Money ----------
-function renderMoney() {
-  const trip = cur();
-  if (!trip) return renderNoTrip();
-  const spent = allSpent(trip);
-  const budget = trip.budget;
-  const left = budget !== null ? budget - spent : null;
-  const pct = budget ? Math.min(100, Math.round((spent / budget) * 100)) : 0;
-  const verdict = left === null ? 'Set a budget to see how much you can still spend.'
-    : left >= 0 ? `${money(left)} left to spend.` : `Over by ${money(-left)}.`;
-  const cats = spendByCategory(trip.items, trip.expenses);
-  const max = cats[0]?.total || 1;
-  const byDate = groupBy([...trip.expenses].sort((a, b) => (b.date || '').localeCompare(a.date || '')), 'date');
-  const plan = settle(splitBalances(trip.expenses, people(trip)));
-
-  view.innerHTML = `<h1 class="large-title">Money</h1>
-    <section class="card">
-      <div class="section-head" style="margin:0 0 6px"><h2>Spent so far</h2>${budget !== null ? `<span class="muted">of ${money(budget)}</span>` : ''}</div>
-      <p style="font-size:2.2rem;font-weight:700;margin:0 0 8px;font-variant-numeric:tabular-nums">${money(spent)}</p>
-      ${budget ? `<div class="bar ${left < 0 ? 'over' : ''}"><span style="width:${pct}%"></span></div>` : ''}
-      <p class="muted">${verdict}</p>
-      <form id="budget-form" class="form" style="margin-top:6px">
-        <label class="field">Budget for this trip<input name="budget" type="number" min="0" step="1" value="${budget ?? ''}" placeholder="e.g. 3000"></label>
-        <button type="submit" class="ghost wide">Save budget</button>
-      </form>
-    </section>
-
-    ${cats.length ? `<section class="block"><div class="section-head"><h2>Where it went</h2></div>
-      <div class="group">${cats.map((c) => `<div class="li"><span class="grow"><span>${esc(c.label)}</span>
-        <span class="bar" style="margin:6px 0 0;height:6px"><span style="width:${Math.round((c.total / max) * 100)}%;background:var(--sky)"></span></span></span><b>${money(c.total)}</b></div>`).join('')}</div>
-    </section>` : ''}
-
-    <section class="block"><div class="section-head"><h2>Who owes whom</h2></div>
-      ${trip.expenses.length === 0 ? '<p class="muted">Add an expense and split it. Balances appear here.</p>'
-        : plan.length === 0 ? '<p class="muted">Everyone is square.</p>'
-        : `<div class="group">${plan.map((p) => `<div class="li"><span class="grow">${esc(personName(trip, p.from))} owes ${esc(personName(trip, p.to))}</span><b>${cents(p.cents)}</b></div>`).join('')}</div>`}
-    </section>
-
-    <section class="block"><div class="section-head"><h2>Expenses</h2></div>
-      ${trip.expenses.length === 0 ? '<p class="muted">No expenses yet. Tap + to add one.</p>' :
-        Object.keys(byDate).map((d) => `<p class="day-label">${esc(d)}</p><div class="group">` +
-          byDate[d].map((e) => `<button class="li" data-act="edit-expense" data-id="${e.id}">
-            <span class="grow"><b>${esc(e.title)}</b><span class="muted">${esc(e.category)} · paid by ${esc(personName(trip, e.payer))}</span></span>
-            <b>${money(e.amount)}</b></button>`).join('') + `</div>`).join('')}
-    </section>`;
-}
-
 // ---------- Search ----------
 function renderSearch() {
   const trip = cur();
@@ -531,6 +489,7 @@ function renderSettings() {
       <label class="field">Trip name<input name="name" required value="${esc(trip.name)}"></label>
       <label class="field">Leaving<input name="startDate" type="date" required value="${esc(trip.startDate)}"></label>
       <label class="field">Back home<input name="endDate" type="date" required value="${esc(trip.endDate)}"></label>
+      <label class="field">Money currency (code)<input name="baseCurrency" value="${esc(trip.baseCurrency)}" placeholder="MYR" ${trip.expenses.length ? 'disabled' : ''}></label>
       <label class="field">Max walk between stops (metres)<input name="walkLimitMeters" type="number" min="50" step="50" value="${trip.walkLimitMeters}"></label>
       <label class="field"><span>Cover photo <span class="muted">(optional)</span></span><input name="cover" type="file" accept="image/*"></label>
       ${trip.coverId ? `<label class="check"><input type="checkbox" name="removeCover"> Remove current cover photo</label>` : ''}
@@ -567,26 +526,6 @@ function itemForm(it = {}) {
     <label class="field">Attach and read a file (text, email, PDF)<input name="file" type="file" accept="application/pdf,text/*,.eml,.json,image/*"></label>
     <p class="muted" style="font-size:.86rem">Text and PDF files fill the empty fields for you. Photos are attached only; type those details in.</p>
     ${it.fileName ? `<p class="muted">Current file: ${esc(it.fileName)}</p>` : ''}
-    <div class="row actions">
-      <button type="button" class="ghost" data-cancel>Not yet</button>
-      <button type="submit" class="primary">Lock it in</button>
-    </div>
-  </form>`;
-}
-
-function expenseForm(trip, e = {}) {
-  const ppl = people(trip);
-  const split = e.split && e.split.length ? e.split : ppl;
-  return `<h2>${e.id ? 'Edit expense' : 'Add an expense'}</h2>
-  <form id="expense-form" class="form">
-    <label class="field">What for<input name="title" required value="${esc(e.title)}" placeholder="Dinner by the river"></label>
-    <label class="field">Amount<input name="amount" type="number" min="0" step="0.01" required value="${e.amount ?? ''}"></label>
-    <label class="field">Category<select name="category">${EXPENSE_CATEGORIES.map((c) => `<option ${e.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-    <label class="field">Date<input name="date" type="date" value="${esc(e.date || todayIso())}"></label>
-    <label class="field">Paid by<select name="payer">${ppl.map((p) => `<option value="${p}" ${(e.payer || ME) === p ? 'selected' : ''}>${esc(personName(trip, p))}</option>`).join('')}</select></label>
-    <fieldset class="field"><legend>Split between</legend>
-      ${ppl.map((p) => `<label class="check"><input type="checkbox" name="split" value="${p}" ${split.includes(p) ? 'checked' : ''}> ${esc(personName(trip, p))}</label>`).join('')}
-    </fieldset>
     <div class="row actions">
       <button type="button" class="ghost" data-cancel>Not yet</button>
       <button type="submit" class="primary">Lock it in</button>
@@ -701,6 +640,13 @@ document.addEventListener('click', async (e) => {
     const rec = await getFile(it.fileId).catch(() => null);
     if (!rec) return toast('That file went missing. Re-attach it.');
     window.open(URL.createObjectURL(rec.blob), '_blank');
+  } else if (act === 'mark-paid') {
+    const r = recordReimbursement(trip, { from: el.dataset.from, to: el.dataset.to, cents: Number(el.dataset.cents), date: todayIso() });
+    if (!r.ok) return toast(r.error);
+    persist(); route(); toast('Recorded as paid.');
+  } else if (act === 'del-reimb') {
+    trip.reimbursements = trip.reimbursements.filter((x) => x.id !== id);
+    persist(); route(); toast('Payment removed.');
   } else if (act === 'edit-expense') {
     openSheet(expenseForm(trip, trip.expenses.find((x) => x.id === id)));
     sheet.querySelector('form').dataset.id = id;
@@ -709,9 +655,11 @@ document.addEventListener('click', async (e) => {
     openSheet(travelerForm(t));
     sheet.querySelector('form').dataset.id = id;
   } else if (act === 'del-traveler') {
+    const inMoney = trip.expenses.some((x) => [...x.payments, ...x.shares].some((p) => p.person === id))
+      || trip.reimbursements.some((r) => r.from === id || r.to === id);
+    if (inMoney) return toast('This person has expenses or payments. Edit those first.');
     if (!confirm('Remove this accomplice?')) return;
     trip.travelers = trip.travelers.filter((x) => x.id !== id);
-    trip.expenses.forEach((x) => { x.split = (x.split || []).filter((p) => p !== id); if (x.payer === id) x.payer = ME; });
     persist(); route();
   } else if (act === 'pack-toggle') {
     const p = trip.packing.find((x) => x.id === id);
@@ -773,6 +721,13 @@ document.addEventListener('submit', async (e) => {
       name: data.name, startDate: data.startDate, endDate: data.endDate,
       walkLimitMeters: Math.max(50, Number(data.walkLimitMeters) || 400),
     });
+    if (data.baseCurrency) {
+      const code = data.baseCurrency.trim().toUpperCase();
+      if (code && code !== trip.baseCurrency) {
+        if (trip.expenses.length) toast('The money currency is locked once there are expenses.');
+        else trip.baseCurrency = code;
+      }
+    }
     const cover = f.querySelector('input[name=cover]').files[0];
     if (data.removeCover && trip.coverId) {
       await deleteFile(trip.coverId).catch(() => {});
@@ -798,21 +753,7 @@ document.addEventListener('submit', async (e) => {
     persist(); route();
     return;
   }
-  if (f.id === 'expense-form') {
-    const trip = cur();
-    const ppl = people(trip);
-    const split = [...f.querySelectorAll('input[name=split]:checked')].map((c) => c.value).filter((p) => ppl.includes(p));
-    const expense = {
-      id: f.dataset.id || uid(), title: data.title.trim(), amount: Math.max(0, Number(data.amount) || 0),
-      category: data.category, date: data.date || todayIso(),
-      payer: ppl.includes(data.payer) ? data.payer : ME,
-      split: split.length ? split : ppl,
-    };
-    const i = trip.expenses.findIndex((x) => x.id === expense.id);
-    if (i >= 0) trip.expenses[i] = expense; else trip.expenses.push(expense);
-    persist(); closeSheet(); route(); toast('Expense saved.');
-    return;
-  }
+  if (f.id === 'expense-form') { await saveExpenseForm(f); return; }
   if (f.id === 'traveler-form') {
     const trip = cur();
     const t = {
@@ -1045,6 +986,230 @@ document.addEventListener('click', (e) => {
   localStorage.setItem(THEME_KEY, btn.dataset.id);
   applyTheme();
   route();
+});
+
+// ---------- Money (ledger-based) ----------
+function renderMoney() {
+  const trip = cur();
+  if (!trip) return renderNoTrip();
+  const s = summary(trip);
+  const base = s.baseCurrency;
+  const spent = s.totalBase / 100;
+  const budget = trip.budget;
+  const left = budget !== null && budget !== undefined ? budget - spent : null;
+  const pct = budget ? Math.min(100, Math.round((spent / budget) * 100)) : 0;
+  const verdict = left === null ? 'Set a budget to see what is left.'
+    : left >= 0 ? `${money(left)} ${base} left.` : `Over by ${money(-left)} ${base}.`;
+  const who = (id) => personName(trip, id);
+  const recorded = [...(trip.reimbursements || [])].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const byDate = groupBy([...trip.expenses].sort((a, b) => (b.date || '').localeCompare(a.date || '')), 'date');
+  const maxCat = s.byCategory[0]?.total || 1;
+  const booked = totalSpent(trip.items);
+  const payerLabel = (e) => (e.payments.length === 1 ? who(e.payments[0].person) : 'split payment');
+
+  view.innerHTML = `<h1 class="large-title">Money</h1>
+    <section class="card">
+      <span class="muted">Spent so far, in ${esc(base)}</span>
+      <p style="font-size:2.2rem;font-weight:700;margin:2px 0 8px;font-variant-numeric:tabular-nums">${fmt(s.totalBase)}</p>
+      ${budget ? `<div class="bar ${left < 0 ? 'over' : ''}"><span style="width:${pct}%"></span></div>` : ''}
+      <p class="muted">${verdict}</p>
+      ${booked ? `<p class="muted" style="font-size:.86rem">Booking costs (${money(booked)}) are planned figures and are not added here, so nothing is counted twice.</p>` : ''}
+      <form id="budget-form" class="form" style="margin-top:6px">
+        <label class="field">Budget in ${esc(base)}<input name="budget" type="number" min="0" step="1" value="${budget ?? ''}" placeholder="e.g. 3000"></label>
+        <button type="submit" class="ghost wide">Save budget</button>
+      </form>
+    </section>
+
+    <section class="block"><div class="section-head"><h2>Who owes whom</h2></div>
+      ${s.transfers.length ? `<div class="group">${s.transfers.map((t) => `<div class="li">
+          <span class="grow"><b>${esc(who(t.from))} pays ${esc(who(t.to))}</b><span class="muted">Not paid yet</span></span>
+          <b>${esc(base)} ${fmt(t.cents)}</b>
+          <button class="ghost" style="min-height:36px;padding:0 12px" data-act="mark-paid" data-from="${t.from}" data-to="${t.to}" data-cents="${t.cents}">Mark paid</button>
+        </div>`).join('')}</div>`
+        : trip.expenses.length ? '<p class="muted">Everyone is square.</p>' : '<p class="muted">Add an expense and balances appear here.</p>'}
+      ${recorded.length ? `<p class="day-label">Payments recorded</p><div class="group">${recorded.map((r) => `<div class="li">
+          <span class="grow"><span>${esc(who(r.from))} paid ${esc(who(r.to))}</span><span class="muted">${esc(r.date)}</span></span>
+          <b>${esc(base)} ${fmt(r.cents)}</b>
+          <button class="icon-btn danger" data-act="del-reimb" data-id="${r.id}" aria-label="Undo this payment">${ICON.trash}</button>
+        </div>`).join('')}</div>` : ''}
+    </section>
+
+    <section class="block"><div class="section-head"><h2>Travellers</h2><span class="muted">${esc(base)}</span></div>
+      <div class="group">${s.rows.map((r) => `<div class="li">
+        <span class="grow"><b>${esc(who(r.person))}</b><span class="muted">Paid ${fmt(r.paid)} · Share ${fmt(r.owed)}</span></span>
+        <span class="pill ${r.status === 'settled' ? 'navy' : 'orange'}">${r.status}</span>
+        <b style="min-width:70px;text-align:right;font-variant-numeric:tabular-nums">${r.net > 0 ? '+' : ''}${fmt(r.net)}</b>
+      </div>`).join('')}</div>
+    </section>
+
+    ${s.byCategory.length ? `<section class="block"><div class="section-head"><h2>Where it went</h2></div>
+      <div class="group">${s.byCategory.map((c) => `<div class="li"><span class="grow"><span>${esc(c.label)}</span>
+        <span class="bar" style="margin:6px 0 0;height:6px"><span style="width:${Math.round((c.total / maxCat) * 100)}%;background:var(--orange)"></span></span></span>
+        <b>${fmt(c.total)}</b></div>`).join('')}</div></section>` : ''}
+
+    ${s.byCurrency.length > 1 ? `<section class="block"><div class="section-head"><h2>By currency</h2><span class="muted">as paid</span></div>
+      <div class="group">${s.byCurrency.map((c) => `<div class="li"><span class="grow">${esc(c.currency)}</span><b>${fmt(c.total)}</b></div>`).join('')}</div></section>` : ''}
+
+    <section class="block"><div class="section-head"><h2>Expenses</h2></div>
+      ${trip.expenses.length === 0 ? '<p class="muted">No expenses yet. Tap + to add one.</p>' :
+        Object.keys(byDate).map((d) => `<p class="day-label">${esc(d)}</p><div class="group">` +
+          byDate[d].map((e) => `<button class="li" data-act="edit-expense" data-id="${e.id}">
+            <span class="grow"><b>${esc(e.title)}</b><span class="muted">${esc(e.category)} · paid by ${esc(payerLabel(e))}${e.mode !== 'equal' ? ' · ' + esc(e.mode) : ''}</span></span>
+            <span style="text-align:right"><b style="font-variant-numeric:tabular-nums">${esc(e.currency)} ${fmt(e.amountCents)}</b>
+            ${e.currency !== base ? `<span class="muted" style="display:block;font-size:.84rem">${esc(base)} ${fmt(e.baseCents)}</span>` : ''}</span></button>`).join('') + `</div>`).join('')}
+    </section>`;
+}
+
+function expenseForm(trip, e = {}) {
+  const base = trip.baseCurrency || 'MYR';
+  const ppl = peopleOf(trip);
+  const isEdit = !!e.id;
+  const mode = e.mode || 'equal';
+  const curCode = e.currency || base;
+  const selected = e.shares && mode === 'equal' ? e.shares.map((s) => s.person) : ppl;
+  const payer = e.payments && e.payments.length ? e.payments[0].person : ME;
+  const multiPay = e.payments && e.payments.length > 1;
+  const lastRate = [...trip.expenses].reverse().find((x) => x.currency === curCode && x.rate && x.rate !== 1)?.rate
+    ?? (trip.essentials?.currency === curCode ? trip.essentials.rate : '');
+  const itemsText = (e.items || []).map((it) => `${it.name} ${fmt(it.cents)}${it.people && it.people.length ? ': ' + it.people.map((p) => personName(trip, p)).join(', ') : ''}`).join('\n');
+  const customText = mode === 'custom' && e.shares ? e.shares.map((s) => `${personName(trip, s.person)} ${fmt(s.cents)}`).join('\n') : '';
+  const paymentsText = multiPay ? e.payments.map((p) => `${personName(trip, p.person)} ${fmt(p.cents)}`).join('\n') : '';
+  const cats = ['Food', 'Transport', 'Stay', 'Shopping', 'Activities', 'Fees', 'Other'];
+  return `<h2>${isEdit ? 'Edit expense' : 'Add an expense'}</h2>
+  <form id="expense-form" class="form" data-id="${esc(e.id || '')}">
+    <datalist id="cur-list">${['MYR', 'GBP', 'USD', 'EUR', 'SGD', 'JPY', 'THB', 'AUD'].map((c) => `<option value="${c}">`).join('')}</datalist>
+    <label class="field">What for<input name="title" required value="${esc(e.title)}" placeholder="Dinner by the river"></label>
+    <label class="field">Merchant (optional)<input name="merchant" value="${esc(e.merchant)}" placeholder="River Cafe"></label>
+    <label class="field">Amount paid<input name="amount" type="number" min="0" step="0.01" inputmode="decimal" required value="${e.amountCents != null ? fmt(e.amountCents) : ''}"></label>
+    <label class="field">Currency paid in<input name="currency" value="${esc(curCode)}" list="cur-list" autocapitalize="characters"></label>
+    <label class="field" id="rate-field" ${curCode === base ? 'hidden' : ''}>Rate: ${esc(base)} for 1 unit of the currency paid in
+      <input name="rate" type="number" min="0" step="0.0001" inputmode="decimal" value="${e.currency && e.currency !== base ? e.rate : lastRate}"></label>
+    <label class="field">Date<input name="date" type="date" required value="${esc(e.date || todayIso())}"></label>
+    <div class="row inline">
+      <label class="field grow">Category<select name="category">${cats.map((c) => `<option ${(e.category || 'Food') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+      <label class="field grow">Paid by<select name="paymentMethod">${PAY_METHODS.map((m) => `<option ${(e.paymentMethod || 'Card') === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+    </div>
+    <label class="field">Paid by (who covered it)<select name="paidBy">${ppl.map((p) => `<option value="${p}" ${payer === p ? 'selected' : ''}>${esc(personName(trip, p))}</option>`).join('')}</select></label>
+    <label class="field">Split the payment (optional, lines like "Ali 60")<textarea name="payments" placeholder="Ali 60&#10;Mum 30">${esc(paymentsText)}</textarea></label>
+
+    <fieldset class="field"><legend>Who is it for</legend>
+      <label class="check"><input type="radio" name="mode" value="equal" ${mode === 'equal' ? 'checked' : ''}> Split equally between</label>
+      <div style="margin:0 0 6px 30px;display:grid;gap:2px">${ppl.map((p) => `<label class="check"><input type="checkbox" name="sel" value="${p}" ${selected.includes(p) ? 'checked' : ''}> ${esc(personName(trip, p))}</label>`).join('')}</div>
+      <label class="check"><input type="radio" name="mode" value="items" ${mode === 'items' ? 'checked' : ''}> Items on the bill</label>
+      <textarea name="items" placeholder="Pad thai 12.50: Ali&#10;Soup 8.00: Mum, me&#10;Tea 4.00">${esc(itemsText)}</textarea>
+      <div class="row inline" style="margin-top:6px">
+        <label class="field grow">Tax<input name="tax" type="number" min="0" step="0.01" inputmode="decimal" value="${e.tax ? fmt(e.tax) : ''}"></label>
+        <label class="field grow">Service charge<input name="serviceCharge" type="number" min="0" step="0.01" inputmode="decimal" value="${e.serviceCharge ? fmt(e.serviceCharge) : ''}"></label>
+      </div>
+      <label class="check"><input type="radio" name="mode" value="custom" ${mode === 'custom' ? 'checked' : ''}> Custom amounts or percentages</label>
+      <select name="customKind"><option value="amount">Amounts (must add up to the total)</option><option value="percent">Percentages (must add up to 100)</option></select>
+      <textarea name="custom" placeholder="Ali 30&#10;Mum 20">${esc(customText)}</textarea>
+    </fieldset>
+
+    <label class="field">Notes<textarea name="notes">${esc(e.notes)}</textarea></label>
+    <label class="field">Receipt (photo, PDF or text)<input name="file" type="file" accept="application/pdf,text/*,image/*"></label>
+    ${e.attachmentName ? `<p class="muted">Attached: ${esc(e.attachmentName)}</p>` : ''}
+    <p class="muted" style="font-size:.86rem">Text and PDF receipts fill in blank fields for you. Check them before saving. Photos are kept but not read.</p>
+    <div class="row actions">
+      ${isEdit ? `<button type="button" class="ghost danger" data-act="del-expense" data-id="${e.id}">Delete</button>` : ''}
+      <button type="button" class="ghost" data-cancel>Not yet</button>
+      <button type="submit" class="primary">Lock it in</button>
+    </div>
+  </form>`;
+}
+
+async function saveExpenseForm(f) {
+  const trip = cur();
+  const fd = new FormData(f);
+  const amountCents = toCents(fd.get('amount') || '');
+  if (amountCents === null) return toast('Enter the amount.');
+  let items = [];
+  let custom = [];
+  let customKind = fd.get('customKind') || 'amount';
+  const mode = fd.get('mode') || 'equal';
+  if (mode === 'items') {
+    const r = parseItemLines(fd.get('items'), trip);
+    if (r.error) return toast(r.error);
+    items = r.items;
+  }
+  if (mode === 'custom') {
+    const r = parseSplitLines(fd.get('custom'), trip);
+    if (r.error) return toast(r.error);
+    custom = r.rows;
+    customKind = r.kind;
+  }
+  let payments = null;
+  if ((fd.get('payments') || '').trim()) {
+    const r = parseSplitLines(fd.get('payments'), trip);
+    if (r.error) return toast(r.error);
+    if (r.kind === 'percent') return toast('Split payments use amounts, not percentages.');
+    payments = r.rows.map((x) => ({ person: x.person, cents: x.value }));
+  }
+  const id = f.dataset.id || `x${uid()}`;
+  const old = f.dataset.id ? trip.expenses.find((x) => x.id === f.dataset.id) : null;
+  const file = f.elements.file.files[0];
+  const cand = {
+    id, title: fd.get('title'), merchant: fd.get('merchant'), date: fd.get('date'), category: fd.get('category'),
+    paymentMethod: fd.get('paymentMethod'), notes: fd.get('notes'), amountCents,
+    currency: String(fd.get('currency') || trip.baseCurrency || 'MYR').trim().toUpperCase(),
+    rate: Number(fd.get('rate')), paidBy: fd.get('paidBy'), payments, mode,
+    selected: fd.getAll('sel'), items, custom, customKind,
+    tax: toCents(fd.get('tax') || '') ?? 0, serviceCharge: toCents(fd.get('serviceCharge') || '') ?? 0,
+    attachmentId: old?.attachmentId ?? null, attachmentName: old?.attachmentName ?? null,
+  };
+  if (file) { cand.attachmentId = `${id}-receipt`; cand.attachmentName = file.name; }
+  const built = buildExpense(cand, trip);
+  if (!built.ok) return toast(built.error);
+  const dup = findDuplicate(trip, built.expense);
+  if (dup && !confirm(`This looks like a repeat of "${dup.title}" on ${dup.date} for the same amount. Save it anyway?`)) return;
+  if (file) {
+    try { await saveFile(cand.attachmentId, file, file.name); } catch { built.expense.attachmentId = null; toast('Could not keep the receipt on this phone.'); }
+  }
+  const i = trip.expenses.findIndex((x) => x.id === built.expense.id);
+  if (i >= 0) trip.expenses[i] = built.expense; else trip.expenses.push(built.expense);
+  persist(); closeSheet(); route(); toast('Expense saved.');
+}
+
+// Fills blank expense fields from a text or PDF receipt. The user checks them before saving.
+document.addEventListener('change', async (e) => {
+  const input = e.target;
+  if (input.name !== 'file' || input.form?.id !== 'expense-form' || !input.files[0]) return;
+  const file = input.files[0];
+  let text = '';
+  try { text = /\.pdf$/i.test(file.name) ? pdfText(await file.arrayBuffer()) : await file.text(); } catch { text = ''; }
+  const r = parseReceiptText(text);
+  const form = input.form;
+  const setIfBlank = (name, value) => { const el = form.elements[name]; if (el && value !== null && value !== undefined && value !== '' && !el.value) el.value = value; };
+  setIfBlank('title', r.merchant);
+  setIfBlank('merchant', r.merchant);
+  setIfBlank('date', r.date);
+  setIfBlank('amount', r.totalCents !== null ? fmt(r.totalCents) : null);
+  setIfBlank('tax', r.taxCents !== null ? fmt(r.taxCents) : null);
+  setIfBlank('serviceCharge', r.serviceCents !== null ? fmt(r.serviceCents) : null);
+  if (r.currency) { const cur = form.elements.currency; if (cur && (cur.value === '' || cur.value === (cur.defaultValue || ''))) { cur.value = r.currency; cur.dispatchEvent(new Event('input', { bubbles: true })); } }
+  if (r.totalCents === null && !r.merchant) return toast('Could not read that receipt. Type the details in; the file is still attached.');
+  toast('Read the receipt. Check the amount and currency before saving.');
+});
+
+// Show the exchange-rate field only when the currency differs from the trip's currency.
+document.addEventListener('input', (e) => {
+  if (e.target.name !== 'currency' || e.target.form?.id !== 'expense-form') return;
+  const trip = cur();
+  const code = e.target.value.trim().toUpperCase();
+  const field = document.getElementById('rate-field');
+  if (!field || !trip) return;
+  field.hidden = code === '' || code === (trip.baseCurrency || 'MYR');
+});
+
+document.addEventListener('click', (e) => {
+  const del = e.target.closest('[data-act="del-expense"]');
+  if (!del) return;
+  const trip = cur();
+  if (!confirm('Delete this expense? Balances update automatically.')) return;
+  const old = trip.expenses.find((x) => x.id === del.dataset.id);
+  if (old?.attachmentId) deleteFile(old.attachmentId).catch(() => {});
+  trip.expenses = trip.expenses.filter((x) => x.id !== del.dataset.id);
+  persist(); closeSheet(); route(); toast('Expense deleted.');
 });
 
 // ---------- Start ----------
