@@ -39,5 +39,5 @@ export const TYPE_CLASS = {
 export const SLIDES_ART = [
   { cls: 'a', svg: ICON.plane, title: 'Plan your <em class="c-coral">escape</em>. See you never.', body: 'Bookings, passports and plans for everyone, all in one place.' },
   { cls: 'b', svg: ICON.receipt, title: 'Keep every <em class="c-sage">receipt</em>', body: "Type bookings in or attach a PDF or photo. We won't judge the spending." },
-  { cls: 'c', svg: ICON.steps, title: 'Walk at <em class="c-lilac">your pace</em>', body: 'Walking distances and sit-down breaks for every day. Knees approved.' },
+  { cls: 'c', svg: ICON.steps, title: 'Walk at <em class="c-lilac">your pace</em>', body: 'Walking distances and sit-down breaks for every day.' },
 ];

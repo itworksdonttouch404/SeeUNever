@@ -1,3 +1,8 @@
+/* Self-hosted fonts (work offline): Newsreader for headings and italic accents, Schibsted Grotesk for text */
+@font-face { font-family: 'Newsreader'; font-style: normal; font-weight: 400 500; font-display: swap; src: url('fonts/newsreader-normal-400.woff2') format('woff2'); }
+@font-face { font-family: 'Newsreader'; font-style: italic; font-weight: 400; font-display: swap; src: url('fonts/newsreader-italic-400.woff2') format('woff2'); }
+@font-face { font-family: 'Schibsted Grotesk'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('fonts/schibsted-grotesk-normal-400.woff2') format('woff2'); }
+
 /* SeeUNever theme: cream canvas, navy type, sky and orange accents.
    Layout follows the inspiration: big headline with a coloured accent word,
    soft white cards, tinted tiles, a dark pill nav and round action buttons. */
@@ -359,3 +364,46 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (min-width: 900px) {
   .wrap { max-width: 720px; }
 }
+
+
+/* ---- Anti-slop pass: typography, flatter surfaces, fewer template tells ---- */
+html, body { font-family: 'Schibsted Grotesk', system-ui, sans-serif; font-size: 16.5px; }
+h1, h2, h3, .hero, .stat b, .section-title, .day-label { font-family: 'Newsreader', Georgia, serif; font-weight: 400; letter-spacing: -0.01em; }
+h1 { font-size: 2.5rem; line-height: 1.02; }
+.hero em, .c-coral, .c-sage, .c-lilac, .c-sky { font-family: 'Newsreader', Georgia, serif; font-style: italic; font-weight: 400; }
+.hero .ic { display: none; }
+
+/* Stats: plain numbers on hairlines, no boxed tiles */
+.stats { gap: 0; background: none; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 10px 0 6px; }
+.stat { background: none; box-shadow: none; border-radius: 0; padding: 14px 6px; align-items: flex-start; text-align: left; border-right: 1px solid var(--line); }
+.stat:last-child { border-right: none; }
+.stat:first-child { padding-left: 0; }
+.stat .ic { display: none; }
+.stat b { font-size: 2.6rem; font-weight: 400; }
+.stat span:last-child { font-size: 0.85rem; color: var(--muted); }
+.stat.big b { font-size: 3rem; }
+.stat.big { align-items: flex-start; }
+
+/* Cards: hairline edges, almost no shadow */
+.card, .menu-row, .pack { box-shadow: none; border: 1px solid var(--line); background: var(--card); border-radius: 18px; }
+.recap-card { border-radius: 22px; }
+
+/* Status: text with a dot, not a pill */
+.pill { background: none !important; padding: 0 0 0 14px; position: relative; font-weight: 600; font-size: 0.82rem; border-radius: 0; color: var(--text); }
+.pill::before { content: ''; position: absolute; left: 0; top: 0.42em; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill.sky { color: var(--sky-deep); } .pill.sky::before { background: var(--sky-deep); }
+.pill.orange { color: var(--orange-deep); } .pill.orange::before { background: var(--orange); }
+.pill.navy { color: var(--navy); } .pill.navy::before { background: var(--navy); }
+@media (prefers-color-scheme: dark) { .pill { color: var(--cream); } }
+
+/* Empty states: type only, no tinted icon square */
+.empty-art { display: none; }
+.empty { padding: 28px 0 8px; text-align: left; }
+.empty p { color: var(--muted); }
+
+/* Countdown: quiet line, not a filled pill */
+.countdown { background: none; color: var(--orange-deep); padding: 0; border-radius: 0; font-weight: 600; font-size: 0.98rem; margin: 2px 0 10px; }
+.countdown::before { content: ''; }
+
+/* Thumbnails: flat tints */
+.thumb { border-radius: 14px; }

@@ -96,7 +96,7 @@ function renderHome() {
   const trip = cur();
   if (!trip) {
     view.innerHTML = emptyState(ICON.plane, 'Where are we <em class="c-coral">disappearing</em> to?',
-      'Nothing planned yet. Suspiciously relaxing.',
+      'Nothing planned yet.',
       `<a class="cta" href="#new">${btnIcon('plus')} Plan your escape</a>`);
     return;
   }
@@ -243,7 +243,7 @@ function renderSteps() {
           ${plan.overLimit.includes(i) ? '<span class="pill orange">Too far, bestie</span>' : ''}
           ${plan.restAfter.includes(i) ? '<span class="pill sky">Sit-down break</span>' : ''}
         </div>`).join('') + `</section>`;
-    }).join('') : emptyState(ICON.steps, 'No steps yet', 'Add bookings and set how far is too far to walk.'));
+    }).join('') : emptyState(ICON.steps, 'No steps yet', 'Add bookings to see walking totals per day.'));
 }
 
 function renderBudget() {
@@ -256,8 +256,8 @@ function renderBudget() {
   if (budget) {
     pct = Math.min(100, Math.round((spent / budget) * 100));
     verdict = spent <= budget
-      ? `${money(budget - spent)} left. Suspiciously responsible.`
-      : `Over by ${money(spent - budget)}. Own it.`;
+      ? `${money(budget - spent)} left to spend.`
+      : `Over by ${money(spent - budget)}.`;
   }
   view.innerHTML = `<h1 class="hero"><span class="ic">${ICON.wallet}</span> Damage <em class="c-coral">control</em></h1>
     <div class="stats single">
@@ -482,14 +482,14 @@ document.addEventListener('submit', async (e) => {
       name: data.name, startDate: data.startDate, endDate: data.endDate,
       walkLimitMeters: Math.max(50, Number(data.walkLimitMeters) || 400),
     });
-    persist(); route(); toast('Saved. Look at you being organised.');
+    persist(); route(); toast('Saved.');
     return;
   }
   if (f.id === 'budget-form') {
     const trip = cur();
     const v = data.budget === '' ? null : Number(data.budget);
     trip.budget = v !== null && Number.isFinite(v) && v >= 0 ? v : null;
-    persist(); route(); toast('Budget saved. Brave.');
+    persist(); route(); toast('Budget saved.');
     return;
   }
   if (f.id === 'packing-form') {
@@ -539,14 +539,14 @@ document.addEventListener('change', async (e) => {
   if (v2.ok) {
     if (!confirm('Replace all trips on this phone with this backup?')) return;
     state = { version: 2, activeTripId: v2.data.trips[0]?.id || null, trips: v2.data.trips };
-    persist(); route(); return toast('Backup imported. Welcome back, planner.');
+    persist(); route(); return toast('Backup imported.');
   }
   const v1 = parseBackup(text);
   if (!v1.ok) return toast(v2.error || v1.error);
   if (!confirm('Add this single trip from an older backup?')) return;
   const trip = migrateV1(v1.data.trip, uid());
   state.trips.push(trip); state.activeTripId = trip.id;
-  persist(); route(); toast('Backup imported. Welcome back, planner.');
+  persist(); route(); toast('Backup imported.');
 });
 
 // ---------- Onboarding ----------
